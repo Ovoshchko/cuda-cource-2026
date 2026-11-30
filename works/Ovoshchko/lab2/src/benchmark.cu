@@ -29,7 +29,7 @@ constexpr double kTargetBatchMs = 10.0;
 constexpr std::size_t kMaxBatch = 1024;
 constexpr std::array kBlockSides{8u, kDefaultBlockSide, 32u};
 constexpr unsigned int kBankTestBlocks = 256;
-constexpr std::size_t kBankTestOutputs = kBankTestBlocks * kBankTestLanes;
+constexpr std::size_t kBankTestOutputs = kBankTestBlocks * bank_test_lanes;
 
 using Event = std::unique_ptr<std::remove_pointer_t<cudaEvent_t>,
                               decltype(&cudaEventDestroy)>;
@@ -242,11 +242,11 @@ bool CheckBankLayout(float *output, bool padded) {
   CUDA_CHECK(RunBankConflictKernel(output, kBankTestBlocks, padded));
   CUDA_CHECK(cudaMemcpy(result.data(), output, bytes, cudaMemcpyDeviceToHost));
   for (std::size_t i = 0; i < result.size(); ++i) {
-    const auto block = i / kBankTestLanes;
-    const auto lane = i % kBankTestLanes;
-    const auto row_start = block + lane * kBankTestLanes;
+    const auto block = i / bank_test_lanes;
+    const auto lane = i % bank_test_lanes;
+    const auto row_start = block + lane * bank_test_lanes;
     const auto expected =
-        kBankTestReads * (row_start + (kBankTestLanes - 1) / 2.0);
+        bank_test_reads * (row_start + (bank_test_lanes - 1) / 2.0);
     if (result[i] != expected) {
       return false;
     }
@@ -258,7 +258,7 @@ int RunBankBenchmark() {
   const auto output = AllocateDevice(kBankTestOutputs * sizeof(float));
   const auto timings = MeasureBankLayouts(output.get());
   std::cout << "Bank conflicts | " << kBankTestBlocks << " blocks | "
-            << kBankTestLanes << " lanes | " << kBankTestReads
+            << bank_test_lanes << " lanes | " << bank_test_reads
             << " reads per lane\n"
             << kWarmups << " warm-ups | median of " << kRepeats
             << " CUDA-event samples per layout\n"
@@ -267,7 +267,7 @@ int RunBankBenchmark() {
   for (std::size_t layout = 0; layout < timings.size(); ++layout) {
     const bool correct = CheckBankLayout(output.get(), layout != 0);
     passed &= correct;
-    std::cout << "stride " << kBankTestLanes + layout << " | "
+    std::cout << "stride " << bank_test_lanes + layout << " | "
               << timings[layout].median << " ms | IQR "
               << timings[layout].iqr_percent << "% | "
               << (correct ? "PASS" : "FAIL") << '\n';
