@@ -1,0 +1,22 @@
+Lab 2 | Quadro RTX 6000 | seed 2026
+
+1x1x1
+naive vs cuBLAS: 0 mismatches out of 1 (exact FP32 comparison) | PASS
+tiled vs cuBLAS: 0 mismatches out of 1 (exact FP32 comparison) | PASS
+tiled-padded vs cuBLAS: 0 mismatches out of 1 (exact FP32 comparison) | PASS
+register vs cuBLAS: 0 mismatches out of 1 (exact FP32 comparison) | PASS
+texture vs cuBLAS: 0 mismatches out of 1 (exact FP32 comparison) | PASS
+
+2x3x2
+naive vs cuBLAS: 0 mismatches out of 4 (exact FP32 comparison) | PASS
+tiled vs cuBLAS: 0 mismatches out of 4 (exact FP32 comparison) | PASS
+tiled-padded vs cuBLAS: 0 mismatches out of 4 (exact FP32 comparison) | PASS
+register vs cuBLAS: 0 mismatches out of 4 (exact FP32 comparison) | PASS
+texture vs cuBLAS: 0 mismatches out of 4 (exact FP32 comparison) | PASS
+
+127x65x257
+naive vs cuBLAS: 0 mismatches out of 32639 (exact FP32 comparison) | PASS
+tiled vs cuBLAS: 0 mismatches out of 32639 (exact FP32 comparison) | PASS
+tiled-padded vs cuBLAS: 0 mismatches out of 32639 (exact FP32 comparison) | PASS
+register vs cuBLAS: 0 mismatches out of 32639 (exact FP32 comparison) | PASS
+texture vs cuBLAS: 0 mismatches out of 32639 (exact FP32 comparison) | PASS
