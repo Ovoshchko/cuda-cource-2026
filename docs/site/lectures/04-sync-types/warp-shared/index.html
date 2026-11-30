@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Обозначаем границы через shared memory · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Обозначаем границы через shared memory</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Обозначаем границы через shared memory</h1><p class="lead">Ядро получает готовую маску, а не рисунок. Находим боковые края: 255 на входе — фигура, 0 — фон.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">От строки маски к боковым краям</h2>
+<div class="flow-figure"><style>
+  .warp-flow h3 { margin: 4px 0 12px; }
+  .warp-flow code { font-size: .94em; line-height: inherit; }
+  .warp-flow .l04-caption { margin: 6px 0 0; font-size: .9rem; font-weight: 400; }
+  .warp-frames { grid-template-columns: repeat(2, minmax(0, 193px)); gap: 24px; }
+  .warp-frame { position: relative; }
+  #scheme .warp-frame img { display: block; width: 100%; height: auto; }
+  .warp-frame :is(.warp-cut, .warp-point, .warp-frame-arrow, .warp-sectors) { top: calc(100% * 44.5 / 217); }
+  .warp-frame-arrow {
+    position: absolute; right: calc(100% + 2px); width: 20px;
+    transform: translateY(-50%); text-align: center;
+  }
+  .warp-cut {
+    position: absolute; inset-inline: 0; border-top: 1px dashed var(--paper);
+    filter: drop-shadow(0 1px var(--ink));
+  }
+  .warp-sectors {
+    --warp-row-width: 193;
+    position: absolute; inset-inline: 0; height: 6px; transform: translateY(-50%);
+    background: var(--paper); border-block: 1px solid var(--ink);
+  }
+  .warp-sectors > code { position: absolute; inset-inline-end: 2px; bottom: calc(100% + 4px); }
+  .warp-flow .warp-sectors > code, .warp-sector-number {
+    border-radius: 3px; padding: 0 3px; background: var(--paper); color: var(--ink); font: 700 .75rem/1.25 var(--mono);
+  }
+  .warp-tick, .warp-sector-number, .warp-pin, .warp-seam {
+    position: absolute; left: calc(100% * var(--x) / var(--warp-row-width)); transform: translateX(-50%);
+  }
+  .warp-tick { inset-block: -2px; border-left: 1px solid var(--ink); }
+  .warp-sector-number { top: calc(100% + 4px); }
+  .warp-pin {
+    --x: 28.5;
+    bottom: calc(100% + 4px); width: 8px; height: 8px;
+    border: 2px solid var(--purple-ink); border-radius: 50%; background: var(--paper);
+  }
+  .warp-pin::after {
+    content: ''; position: absolute; top: calc(100% + 1px); left: 50%; transform: translateX(-50%);
+    height: 6px; border-left: 1px solid var(--purple-ink); box-shadow: 1px 0 var(--paper);
+  }
+  .warp-seam {
+    --x: 32;
+    top: 100%; height: 10px; border-left: 2px solid var(--ink); box-shadow: 1px 0 var(--paper);
+  }
+  .warp-flow .warp-output > figure { width: min(100%, 240px); margin: 0; }
+  .warp-frame img.l04-outline { image-rendering: pixelated; }
+  .warp-point {
+    position: absolute; left: calc(100% * 28.5 / 193); transform: translate(-50%, -50%);
+    width: 14px; height: 14px; border: 2px solid var(--purple-ink); border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--paper);
+  }
+  .warp-blocks {
+    margin-top: 12px; gap: 0; text-align: center; font-size: .9rem; line-height: 1.45;
+    border: 1px solid var(--line); border-radius: 5px; padding-block: 4px;
+  }
+  .warp-blocks > div + div { border-inline-start: 1px solid var(--line); }
+  .warp-blocks code { display: block; }
+  .warp-strip {
+    --warp-row-width: 64;
+    position: relative; height: 22px; margin-top: 17px; border-block: 1px solid var(--ink);
+    background: repeating-linear-gradient(to right, transparent 0 calc(100% / 64 - 1px), var(--line) calc(100% / 64 - 1px) calc(100% / 64)),
+                linear-gradient(to right, var(--ink) 0 43.75%, var(--paper) 43.75% 100%);
+    box-shadow: inset -1px 0 var(--ink);
+  }
+  .warp-strip .warp-seam { top: 0; height: calc(100% + 8px); }
+  .warp-strip::after {
+    content: ''; position: absolute; left: calc(100% * 27 / 64); width: calc(100% * 3 / 64); inset-block: 0;
+    border: 2px solid var(--purple-ink); outline: 1px solid var(--paper);
+  }
+  .warp-key, .warp-calculation { padding: 0; list-style: none; font-size: .9rem; line-height: 1.45; }
+  .warp-key { margin: 14px 0 0; }
+  .warp-key li { display: grid; grid-template-columns: 1em minmax(0, 1fr); gap: 3px; }
+  .warp-key li + li { margin-top: 4px; }
+  .warp-calculation { margin: 0; }
+  .warp-calculation > li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .warp-calculation p { margin-top: 3px; }
+  .warp-values { margin-top: 6px; gap: 4px; text-align: center; }
+  .warp-values > div { display: grid; gap: 2px; }
+  .warp-values .l04-cell { padding-inline: 0; font-size: 1rem; }
+  .warp-calculation > .warp-sync { border-top-style: dashed; border-top-color: var(--muted); }
+</style>
+<ol class="l04-flow warp-flow" role="list">
+  <li class="l04-stage">
+    <span class="l04-stage-label">01 · Вход</span>
+    <h3>Строка маски <code>y = 44</code></h3>
+    <div class="l04-pair l04-compact warp-frames">
+      <figure>
+        <div class="warp-frame">
+          <img src="media/chad-yes.png" width="193" height="217" alt="Исходный рисунок Чада с разрезом по строке y = 44">
+          <span class="warp-cut" aria-hidden="true"></span>
+        </div>
+        <figcaption class="l04-caption">Кадр</figcaption>
+      </figure>
+      <figure>
+        <div class="warp-frame">
+          <span class="l04-wire warp-frame-arrow" aria-hidden="true">→</span>
+          <img src="media/chad-mask.png" width="193" height="217"
+               alt="Двоичная маска: белый силуэт занимает x от 28 до 138 в строке y = 44. Полоса делит эту строку на участки блоков по 32 пикселя.">
+          <div class="warp-sectors" aria-hidden="true">
+            <code>y = 44</code>
+            <span class="warp-tick" style="--x: 32"></span>
+            <span class="warp-tick" style="--x: 64"></span>
+            <span class="warp-tick" style="--x: 96"></span>
+            <span class="warp-tick" style="--x: 128"></span>
+            <span class="warp-tick" style="--x: 160"></span>
+            <span class="warp-tick" style="--x: 192"></span>
+            <span class="warp-sector-number" style="--x: 16">0</span>
+            <span class="warp-sector-number" style="--x: 48">1</span>
+            <span class="warp-pin"></span><span class="warp-seam"></span>
+          </div>
+        </div>
+        <figcaption class="l04-caption">Готовая маска</figcaption>
+      </figure>
+    </div>
+    <p class="l04-caption">На каждые 32 столбца строки — один блок с одним варпом; цифры на маске — номера первых двух блоков.</p>
+    <div class="l04-pair l04-compact warp-blocks">
+      <div>Блок 0<code>x = 0…31</code></div>
+      <div>Блок 1<code>x = 32…63</code></div>
+    </div>
+    <div class="warp-strip" aria-hidden="true">
+      <span class="warp-pin"></span><span class="warp-seam"></span>
+    </div>
+    <ul class="warp-key" role="list">
+      <li><b aria-hidden="true">○</b><span><strong>Край в <code>(28, 44)</code>:</strong> слева <code>x = 27</code> — фон.</span></li>
+      <li><b aria-hidden="true">│</b><span><strong>Стык <code>31 | 32</code>:</strong> оба пикселя внутри фигуры.</span></li>
+    </ul>
+  </li>
+  <li class="l04-stage">
+    <span class="l04-stage-label">02 · Расчёт</span>
+    <h3>Один пиксель: <code>(28, 44)</code></h3>
+    <ol class="warp-calculation" role="list">
+      <li>
+        <strong id="boundary-tile-title">Запись в <code>tile[34]</code></strong>
+        <p>Потоки 27–29 копируют свои пиксели из строки маски в общую память блока 0.</p>
+        <div class="l04-triple l04-compact warp-values">
+          <div><code>lane 27</code><strong class="l04-cell">0</strong><span class="l04-wire" aria-hidden="true">↓</span><code>tile[28]</code></div>
+          <div><code>lane 28</code><strong class="l04-cell" data-focus>255</strong><span class="l04-wire" aria-hidden="true">↓</span><code>tile[29]</code></div>
+          <div><code>lane 29</code><strong class="l04-cell">255</strong><span class="l04-wire" aria-hidden="true">↓</span><code>tile[30]</code></div>
+        </div>
+      </li>
+      <li class="warp-sync">
+        <strong>Барьер <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-synchronization-function" target="_blank" rel="external noopener" title="NVIDIA: барьер варпа __syncwarp()"><code>__syncwarp()</code></a></strong>
+        <p>Варп ждёт, пока все 32 потока закончат запись.</p>
+      </li>
+      <li>
+        <strong>Чтение и правило края</strong>
+        <p>Поток 28 читает три ячейки: центр — фигура, слева — фон, значит, это край.</p>
+        <div class="l04-triple l04-compact warp-values">
+          <div><span>Слева</span><strong class="l04-cell">0</strong></div>
+          <div><span>Центр</span><strong class="l04-cell" data-focus>255</strong></div>
+          <div><span>Справа</span><strong class="l04-cell">255</strong></div>
+        </div>
+      </li>
+      <li>
+        <strong>Запись результата</strong>
+        <p>Поток 28 записывает <strong class="l04-cell" data-focus>255</strong> в выход по координатам <code>(28, 44)</code>.</p>
+      </li>
+    </ol>
+  </li>
+  <li class="l04-stage warp-output" data-kind="out">
+    <span class="l04-stage-label">03 · Выход</span>
+    <h3 id="boundary-rule-title">Боковые края</h3>
+    <figure>
+      <div class="warp-frame">
+        <img class="l04-outline" src="media/out-boundary.png" width="193" height="217" alt="Только боковые края маски. Кольцо отмечает левый край в точке (28, 44).">
+        <span class="warp-point" aria-hidden="true"></span>
+      </div>
+      <figcaption class="l04-caption"><code>out-boundary.pgm</code></figcaption>
+    </figure>
+  </li>
+</ol>
+<details class="l04-detail">
+  <summary id="boundary-seam-title">Проверь стык 31/32</summary>
+  <p>В тестовой строке из 35 пикселей фигура занимает <code>x = 30…33</code>. Два блока читают соседа слева и соседа справа из одной входной маски, а не из памяти друг друга. Выход <code>255 0 0 255</code>: на стыке нет ложного края.</p>
+</details>
+<details class="l04-detail">
+  <summary id="boundary-tail-title">Посмотри на последний блок</summary>
+  <p>Для ширины 193 запускаем семь блоков на строку. В последнем только <code>lane 0</code> пишет результат для <code>x = 192</code>. Остальные потоки заполняют свои ячейки центров нулями; все 32 проходят барьер.</p>
+</details>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Код: 34 ячейки shared memory на один варп</h2>
+<div class="actions"><a href="warp-shared.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается. upload(ptr) переносит n элементов с CPU в буфер GPU. download(ptr) переносит n элементов из буфера GPU по адресу ptr на CPU. После возврата данные можно читать.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div><div><dt><code>GrayImage, read_pgm(path), write_pgm(path, image)</code></dt><dd>Кадр на CPU: width — число столбцов, height — число строк. pixels — плоский массив байтов. Для пикселя (x, y) пропускаем y полных строк и ещё x байтов: y * width + x. read_pgm возвращает такой кадр из файла PGM P5. write_pgm записывает размеры и байты кадра в PGM P5.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>boundary(input, output, width)</code></dt><dd>Ядро получает адреса двух массивов на GPU и ширину строки в пикселях. По исходной маске из input строит маску боковых краёв в output: 255 на краях, 0 в остальных пикселях.</dd></div><div><dt><code>run(input, label, ok)</code></dt><dd>Берёт одну маску и подпись для отчёта, запускает ядро и возвращает скачанное изображение. Через ссылку ok добавляет результат сравнения к общему итогу.</dd></div></dl></div>
+<div class="l04-support-group"><h4>CPU-проверка этого примера — <a href="reference.html" target="_blank" rel="noopener">reference.hpp</a> из ZIP</h4><dl><div><dt><code>check_boundary(input, output, label)</code></dt><dd>Считает боковые края исходной маски на CPU, не используя tile, и сравнивает каждый байт со скачанным выходом того же размера. Печатает отчёт с подписью label и возвращает true, если расхождений нет.</dd></div></dl></div>
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>__syncwarp()</code></dt><dd>Синхронизирует потоки одного варпа, выбранные маской, и упорядочивает доступ к памяти между ними. Если в блоке несколько варпов, не синхронизирует их между собой.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-27">Строка 27</a>: Посмотри на сетку: по x делим строку на участки по 32 пикселя, по y выбираем строку. Для ширины 193 получаем семь блоков на строку, по одному варпу в каждом.</p><p><a href="#line-5">Строка 5</a>: Найди 34 ячейки: tile[1…32] хранят центры, tile[0] и tile[33] — по одному соседу слева и справа. У каждого блока свой tile.</p><p><a href="#line-10">Строка 10</a>: Проследи за последним пикселем широкой маски: в седьмом блоке строки поток 0 загружает центр x = 192, а поток 1 кладёт в tile[2] ноль. Для центра x = 192 это фон справа.</p><p><a href="#line-11">Строка 11</a>: Сравни две записи по краям tile: второй блок берёт левого соседа x = 31, первый — правого соседа x = 32. Оба читают исходную маску, не общую память соседнего блока.</p><p><a href="#line-15">Строка 15</a>: Найди __syncwarp() между записями в tile и чтением соседей. До барьера доходят все 32 потока, даже если в неполном участке пишет результат только один.</p><p><a href="#line-17">Строка 17</a>: Найди в условии центр tile[lane + 1] и соседей по обе стороны. Выделяем пиксель фигуры, если хотя бы один горизонтальный сосед — фон. Верх и низ не читаем.</p><p><a href="#line-39">Строка 39</a>: Сверь короткий тест: в строке из 35 пикселей фигура занимает x = 30…33. На выходе остаются только x = 30 и x = 33; если на стыке 31/32 появится 255, начни с проверки загрузки соседей.</p><p><a href="#line-32">Строка 32</a>: Посмотри, как check_boundary проверяет скачанную маску. Сверяем каждый байт с расчётом на CPU: одинаковое число краёв ещё не означает, что они на тех же местах.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1"><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2" data-what="Подключаем CPU-проверку именно этого примера." data-how="reference.hpp объявляет check_boundary для входной маски, скачанного выхода и подписи." data-why="Цикл CPU вынесен из листинга; здесь видно, когда он запускается относительно копии."><span class="line-no" aria-hidden="true">2</span><span class="src">#include &quot;reference.hpp&quot;</span></span>
+<span class="source-line" id="line-3"><span class="line-no" aria-hidden="true">3</span><span class="src"></span></span>
+<span class="source-line" id="line-4" data-what="Объявляем ядро, которое выделяет боковые края маски." data-how="__global__ отмечает функцию, которую здесь запускаем с CPU, а выполняем на GPU. Передаём два массива байтов на GPU и ширину строки в пикселях." data-why="Не пишем в исходную маску: её пиксели ещё нужны соседним потокам и блокам."><span class="line-no" aria-hidden="true">4</span><span class="src">__global__ void boundary(const std::uint8_t* input, std::uint8_t* output, int width) {</span></span>
+<span class="source-line key" id="line-5" data-what="Объявляем тайл из 34 байтов в shared memory." data-how="__shared__ даёт каждому блоку свой tile, доступный всем его потокам. В tile[1…32] пишем центры, в tile[0] и tile[33] — соседей за краями участка." data-why="С двумя дополнительными ячейками крайние потоки проверяют соседей по той же формуле, что и остальные."><span class="line-no" aria-hidden="true">5</span><span class="src">    __shared__ std::uint8_t tile[34]; // 32 центра и два соседа за краями участка.</span></span>
+<span class="source-line" id="line-6" data-what="Находим номер потока внутри варпа." data-how="Блок запускаем с 32 потоками вдоль x, поэтому threadIdx.x принимает значения 0…31 и совпадает с номером lane." data-why="По lane выбираем ячейку центра. Потокам 0 и 31 достаётся ещё по одной ячейке с соседом за краем участка."><span class="line-no" aria-hidden="true">6</span><span class="src">    const int lane = threadIdx.x;</span></span>
+<span class="source-line" id="line-7" data-what="Находим первый столбец участка." data-how="blockIdx.x умножаем на 32: начала участков — 0, 32, 64 и так далее." data-why="Блоки пишут выходные пиксели в непересекающихся участках, хотя при чтении захватывают соседей за их границами."><span class="line-no" aria-hidden="true">7</span><span class="src">    const int start = blockIdx.x * 32;</span></span>
+<span class="source-line" id="line-8" data-what="Находим столбец пикселя для текущего потока." data-how="К началу участка прибавляем номер потока. В хвосте строки часть потоков может получить x ≥ width." data-why="Один и тот же x выбирает центр из входа и место для результата, если столбец существует."><span class="line-no" aria-hidden="true">8</span><span class="src">    const int x = start + lane;</span></span>
+<span class="source-line" id="line-9" data-what="Находим смещение начала строки в плоском массиве." data-how="blockIdx.y — номер строки. Пропускаем blockIdx.y полных строк по width байтов; столбец прибавим отдельно." data-why="Так один и тот же x в разных строках ведёт к разным пикселям."><span class="line-no" aria-hidden="true">9</span><span class="src">    const int row = blockIdx.y * width;</span></span>
+<span class="source-line key" id="line-10" data-what="Каждый поток записывает центр в tile." data-how="В tile[lane + 1] кладём input[row + x], если x &lt; width, иначе — ноль. За пределами строки вход не читаем." data-why="Так в неполном участке фон справа от последнего пикселя берём из ячейки соседнего потока, а не из правого ореола tile[33]."><span class="line-no" aria-hidden="true">10</span><span class="src">    tile[lane + 1] = x &lt; width ? input[row + x] : 0;</span></span>
+<span class="source-line key" id="line-11" data-what="Поток 0 заполняет левый ореол тайла." data-how="Если start &gt; 0, копируем input[row + start - 1] в tile[0]; на левом краю строки записываем 0. Во втором участке это чтение пикселя x = 31." data-why="Если бы второй блок подставил слева ноль, он посчитал бы x = 32 в коротком тесте краем, хотя этот пиксель внутри фигуры."><span class="line-no" aria-hidden="true">11</span><span class="src">    if (lane == 0) tile[0] = start &gt; 0 ? input[row + start - 1] : 0;</span></span>
+<span class="source-line" id="line-12" data-what="Поток 31 заполняет правый ореол тайла." data-how="В tile[33] копируем input[row + start + 32], только если этот столбец ещё в строке; иначе пишем 0. У первого участка это сосед x = 32, если он есть." data-why="Чтобы проверить центр на lane 31, берём соседа из входного массива, а не из tile другого блока."><span class="line-no" aria-hidden="true">12</span><span class="src">    if (lane == 31) tile[33] = start + 32 &lt; width ? input[row + start + 32] : 0;</span></span>
+<span class="source-line" id="line-13"><span class="line-no" aria-hidden="true">13</span><span class="src"></span></span>
+<span class="source-line" id="line-14"><span class="line-no" aria-hidden="true">14</span><span class="src comment">    // Все 32 lane, включая хвост, сначала пишут, затем вместе проходят барьер.</span></span>
+<span class="source-line key" id="line-15" data-what="Ставим барьер между записью в tile и чтением соседей." data-how="Без аргумента __syncwarp() использует маску 0xffffffff, то есть все 32 позиции варпа. Здесь все 32 потока вызывают барьер, в том числе те, у которых x ≥ width." data-why="Для участников барьер упорядочивает доступ к памяти до и после вызова: к моменту чтения соседа его ячейка уже записана. Само выполнение в одном варпе этого не гарантирует."><span class="line-no" aria-hidden="true">15</span><span class="src">    __syncwarp();</span></span>
+<span class="source-line" id="line-16" data-what="Проверяем границу строки уже после барьера." data-how="К записи в output допускаем только потоки с x &lt; width." data-why="Хвостовые потоки участвуют в заполнении tile, но не пишут за край строки."><span class="line-no" aria-hidden="true">16</span><span class="src">    if (x &lt; width)</span></span>
+<span class="source-line key" id="line-17" data-what="Оставляем боковые края фигуры." data-how="Центр — tile[lane + 1], слева — tile[lane], справа — tile[lane + 2]. Если центр ненулевой и хотя бы один сосед нулевой, пишем 255 в output[row + x], иначе 0." data-why="Из ..####.. получаем ..#..#..: внутренние пиксели исчезают, а оба боковых края остаются. Вертикальные соседи не участвуют, поэтому это не полный двумерный контур."><span class="line-no" aria-hidden="true">17</span><span class="src">        output[row + x] = tile[lane + 1] &amp;&amp; (!tile[lane] || !tile[lane + 2]) ? 255 : 0;</span></span>
+<span class="source-line" id="line-18"><span class="line-no" aria-hidden="true">18</span><span class="src">}</span></span>
+<span class="source-line" id="line-19"><span class="line-no" aria-hidden="true">19</span><span class="src"></span></span>
+<span class="source-line" id="line-20" data-what="Объявляем функцию для проверки одной маски." data-how="В run передаём изображение, подпись для отчёта и общий статус ok по ссылке. Возвращаем изображение с результатом GPU." data-why="Короткий тест и полная маска проходят один и тот же путь от загрузки до сравнения."><span class="line-no" aria-hidden="true">20</span><span class="src">GrayImage run(const GrayImage&amp; input, const char* label, bool&amp; ok) {</span></span>
+<span class="source-line" id="line-21" data-what="Готовим место для ответа на CPU." data-how="Создаём GrayImage с размерами input и массивом из input.pixels.size() байтов. download заполнит этот массив ответом GPU." data-why="Сохраняем ширину и высоту результата, чтобы потом записать его в PGM с правильными размерами."><span class="line-no" aria-hidden="true">21</span><span class="src">    GrayImage output{input.width, input.height, std::vector&lt;std::uint8_t&gt;(input.pixels.size())};</span></span>
+<span class="source-line" id="line-22" data-what="Выделяем два отдельных массива на GPU: вход и выход." data-how="DeviceBuffer принимает число элементов. Здесь тип std::uint8_t, поэтому cudaMalloc выделяет по одному байту на элемент. При выходе из run каждый буфер освобождает свой массив через cudaFree." data-why="Ядро читает неизменный source и пишет в destination, поэтому выходные значения не подменяют входных соседей."><span class="line-no" aria-hidden="true">22</span><span class="src">    DeviceBuffer&lt;std::uint8_t&gt; source(input.pixels.size()), destination(input.pixels.size());</span></span>
+<span class="source-line" id="line-23" data-what="Копируем исходную маску с CPU на GPU." data-how="В upload передаём адрес первого байта input.pixels. Внутри cudaMemcpy переносит в source столько элементов, сколько выделили на строке 22." data-why="Копия и ядро идут в одном потоке CUDA по умолчанию: ядро не прочитает source раньше копии."><span class="line-no" aria-hidden="true">23</span><span class="src">    source.upload(input.pixels.data());</span></span>
+<span class="source-line" id="line-24" data-what="Задаём контрольное заполнение выхода GPU." data-how="cudaMemset ставит 0xa5 в каждый байт destination. Третий аргумент — число байтов; здесь оно равно числу пикселей. check проверяет возвращённый статус." data-why="Если ядро пропустит запись, проверка заметит 165 вместо 0 или 255."><span class="line-no" aria-hidden="true">24</span><span class="src">    check(cudaMemset(destination.data, 0xa5, input.pixels.size()));</span></span>
+<span class="source-line" id="line-25"><span class="line-no" aria-hidden="true">25</span><span class="src"></span></span>
+<span class="source-line" id="line-26"><span class="line-no" aria-hidden="true">26</span><span class="src comment">    // Даже последний участок строки обслуживает полный варп из 32 потоков.</span></span>
+<span class="source-line key" id="line-27" data-what="Запускаем по одному варпу на участок строки." data-how="Первый размер сетки, (input.width + 31) / 32, округляет число участков вверх. Второй, input.height, задаёт число строк. Аргумент 32 задаёт размер блока." data-why="Даже неполный участок получает полный варп: все 32 потока участвуют в __syncwarp()."><span class="line-no" aria-hidden="true">27</span><span class="src">    boundary&lt;&lt;&lt;dim3((input.width + 31) / 32, input.height), 32&gt;&gt;&gt;(</span></span>
+<span class="source-line" id="line-28" data-what="Передаём ядру вход, выход и ширину строки." data-how="После конфигурации &lt;&lt;&lt;…&gt;&gt;&gt; идут аргументы boundary. source.data и destination.data — адреса массивов на GPU, не векторов на CPU." data-why="Ядро использует input.width как шаг строки и как границу допустимых столбцов."><span class="line-no" aria-hidden="true">28</span><span class="src">        source.data, destination.data, input.width);</span></span>
+<span class="source-line" id="line-29" data-what="Проверяем статус CUDA сразу после запуска." data-how="cudaGetLastError() возвращает последнюю ошибку вызывающего потока CPU и сбрасывает этот статус. При ошибке check печатает сообщение и завершает программу." data-why="Так ловим, например, неверную конфигурацию запуска. Успешный статус здесь не означает, что ядро уже отработало."><span class="line-no" aria-hidden="true">29</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-30" data-what="Забираем готовый выход с GPU на CPU." data-how="download вызывает синхронный cudaMemcpy из destination в output.pixels.data(). При успешном возврате байты уже доступны на CPU." data-why="Теперь можем сравнивать ответ на CPU. Ожидание копии не заменяет __syncwarp() внутри ядра."><span class="line-no" aria-hidden="true">30</span><span class="src">    destination.download(output.pixels.data());</span></span>
+<span class="source-line" id="line-31"><span class="line-no" aria-hidden="true">31</span><span class="src"></span></span>
+<span class="source-line key" id="line-32" data-what="Сверяем скачанный ответ с независимым расчётом на CPU." data-how="check_boundary печатает число выделенных пикселей CPU и GPU и число побайтных расхождений. ok &amp;= сохраняет прежний провал, но всё равно вызывает текущую проверку." data-why="Подсчёта краёв недостаточно: одинаковое число может скрыть ошибки в отдельных пикселях."><span class="line-no" aria-hidden="true">32</span><span class="src">    ok &amp;= check_boundary(input, output, label);</span></span>
+<span class="source-line" id="line-33" data-what="Возвращаем изображение, полученное от GPU." data-how="В output остались байты из destination: CPU-проверка их не меняет." data-why="Короткий тест сможет напечатать конкретные пиксели, а основная программа — записать реальный выход в файл."><span class="line-no" aria-hidden="true">33</span><span class="src">    return output;</span></span>
+<span class="source-line" id="line-34"><span class="line-no" aria-hidden="true">34</span><span class="src">}</span></span>
+<span class="source-line" id="line-35"><span class="line-no" aria-hidden="true">35</span><span class="src"></span></span>
+<span class="source-line" id="line-36" data-what="Входим в main." data-how="Сначала строим короткую строку, затем читаем готовую маску из файла." data-why="Начинаем со стыка: ошибку на нём проще заметить по четырём значениям, чем на целом изображении."><span class="line-no" aria-hidden="true">36</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-37" data-what="Инициализируем общий признак успеха." data-how="ok начинается с true и передаётся по ссылке в оба вызова run; дополнительная проверка стыка тоже обновляет его." data-why="В конце PASS допустим только при успехе всех сравнений."><span class="line-no" aria-hidden="true">37</span><span class="src">    bool ok = true;</span></span>
+<span class="source-line" id="line-38"><span class="line-no" aria-hidden="true">38</span><span class="src comment">    // Прямоугольник пересекает стык варпов: 31 и 32 должны стать фоном.</span></span>
+<span class="source-line key" id="line-39" data-what="Создаём короткую строку для проверки стыка." data-how="GrayImage имеет ширину 35, высоту 1 и 35 нулевых байтов. Для неё запускаются два полных варпа." data-why="Стык попадает между x = 31 и x = 32, а во втором участке остаются всего три действительных столбца."><span class="line-no" aria-hidden="true">39</span><span class="src">    GrayImage seam{35, 1, std::vector&lt;std::uint8_t&gt;(35, 0)};</span></span>
+<span class="source-line" id="line-40" data-what="Помещаем фигуру поперёк границы участков." data-how="Пиксели x = 30, 31, 32, 33 устанавливаем в 255; все остальные остаются нулевыми." data-why="У x = 31 и x = 32 оба соседа принадлежат фигуре, поэтому стык не должен стать границей."><span class="line-no" aria-hidden="true">40</span><span class="src">    for (int x = 30; x &lt;= 33; ++x) seam.pixels[x] = 255;</span></span>
+<span class="source-line" id="line-41" data-what="Прогоняем короткую строку через run." data-how="run запускает ядро, сравнивает 35 выходных байтов с CPU-эталоном и возвращает их в test." data-why="У стыка заранее знаем ожидаемые значения. Ниже сверим их отдельно, без формулы CPU-эталона."><span class="line-no" aria-hidden="true">41</span><span class="src">    const auto test = run(seam, &quot;Стык 31/32 (35 × 1)&quot;, ok);</span></span>
+<span class="source-line" id="line-42" data-what="Задаём строку вывода для стыка." data-how="Четыре %d печатают значения со следующей строки; ожидаемые 255 0 0 255 указаны в самой подписи." data-why="Можно сразу сравнить полученные байты с ожидаемыми."><span class="line-no" aria-hidden="true">42</span><span class="src">    std::printf(&quot;x = 30..33: %d %d %d %d (ожидаем 255 0 0 255)\n&quot;,</span></span>
+<span class="source-line" id="line-43" data-what="Передаём printf четыре байта из скачанного результата." data-how="Берём test.pixels для x = 30, 31, 32, 33 в этом порядке." data-why="Два средних значения показывают, нет ли ложного края на стыке, два крайних — остались ли настоящие края."><span class="line-no" aria-hidden="true">43</span><span class="src">                test.pixels[30], test.pixels[31], test.pixels[32], test.pixels[33]);</span></span>
+<span class="source-line" id="line-44" data-what="Дополнительно перебираем всю короткую строку." data-how="Цикл проходит x = 0…34, а не только четыре напечатанные позиции." data-why="Ручной ожидаемый ответ проверит также фон слева и справа от прямоугольника."><span class="line-no" aria-hidden="true">44</span><span class="src">    for (int x = 0; x &lt; 35; ++x)</span></span>
+<span class="source-line" id="line-45" data-what="Сверяем короткий тест с явной маской двух краёв." data-how="255 допускаем только при x == 30 или x == 33, в остальных позициях ожидаем 0. Несовпадение сохраняем в ok." data-why="Этот эталон не использует ни формулу соседей CPU, ни shared memory: наглядный стык имеет ещё одну независимую проверку."><span class="line-no" aria-hidden="true">45</span><span class="src">        ok &amp;= test.pixels[x] == (x == 30 || x == 33 ? 255 : 0);</span></span>
+<span class="source-line" id="line-46"><span class="line-no" aria-hidden="true">46</span><span class="src"></span></span>
+<span class="source-line" id="line-47" data-what="Читаем chad-mask.pgm в память CPU." data-how="read_pgm принимает двоичный PGM P5 с положительными размерами и максимумом 255. Возвращает GrayImage: ширину, высоту и по одному байту на пиксель." data-why="Загружаем уже подготовленную маску: read_pgm не превращает фотографию в маску."><span class="line-no" aria-hidden="true">47</span><span class="src">    const auto input = read_pgm(&quot;chad-mask.pgm&quot;);</span></span>
+<span class="source-line" id="line-48" data-what="Проверяем размеры прочитанного кадра." data-how="Сравниваем ширину с 193, высоту с 217. Если хотя бы одна не совпала, переходим к image_error." data-why="Пример рассчитан на готовую маску из архива, а не на произвольный размер входа."><span class="line-no" aria-hidden="true">48</span><span class="src">    if (input.width != 193 || input.height != 217)</span></span>
+<span class="source-line" id="line-49" data-what="Сообщаем, что размер маски не подошёл." data-how="image_error печатает путь и ожидаемый размер в stderr, затем завершает программу с ненулевым кодом." data-why="Это ошибка входа, а не несовпадение CPU и GPU: ядро для этой маски ещё не запускалось."><span class="line-no" aria-hidden="true">49</span><span class="src">        image_error(&quot;chad-mask.pgm&quot;, &quot;ожидаем маску 193 × 217&quot;);</span></span>
+<span class="source-line" id="line-50" data-what="Перебираем все байты прочитанной маски." data-how="Проходим input.pixels на CPU, не меняя значения." data-why="Даже PGM нужного размера может содержать полутона: размеры не заменяют проверку пикселей."><span class="line-no" aria-hidden="true">50</span><span class="src">    for (auto value : input.pixels)</span></span>
+<span class="source-line" id="line-51" data-what="Отличаем фон и фигуру от недопустимых значений." data-how="Условие срабатывает, только если value не равно ни 0, ни 255." data-why="Ядро считает любой ненулевой байт фигурой. Проверкой не даём полутону незаметно стать частью фигуры."><span class="line-no" aria-hidden="true">51</span><span class="src">        if (value != 0 &amp;&amp; value != 255)</span></span>
+<span class="source-line" id="line-52" data-what="Сообщаем о недопустимом значении и завершаемся." data-how="image_error получает имя файла и пояснение: допустимы только 0 и 255." data-why="Некорректный вход не доходит до второго вызова run."><span class="line-no" aria-hidden="true">52</span><span class="src">            image_error(&quot;chad-mask.pgm&quot;, &quot;ожидаем двоичную маску: 0 или 255&quot;);</span></span>
+<span class="source-line" id="line-53" data-what="Запускаем проверку полной маски." data-how="Тот же run загружает маску, запускает ядро и сравнивает каждый выходной байт с CPU-эталоном." data-why="Теперь проверяем не одну строку, а весь кадр, включая смещение row и последний участок каждой строки."><span class="line-no" aria-hidden="true">53</span><span class="src">    const auto output = run(input, &quot;Маска 193 × 217&quot;, ok);</span></span>
+<span class="source-line" id="line-54"><span class="line-no" aria-hidden="true">54</span><span class="src comment">    // Только два боковых края, не полный двумерный контур: ..####.. → ..#..#..</span></span>
+<span class="source-line" id="line-55"><span class="line-no" aria-hidden="true">55</span><span class="src comment">    // Сохраняем именно скачанный с GPU результат, а не CPU-эталон.</span></span>
+<span class="source-line" id="line-56" data-what="Записываем результат GPU, только если ok остался true." data-how="write_pgm пишет заголовок P5 с размерами кадра и максимумом 255, затем — байты пикселей подряд." data-why="В файл попадает ответ ядра, а не CPU-эталон. При расхождении новый файл не пишем."><span class="line-no" aria-hidden="true">56</span><span class="src">    if (ok) write_pgm(&quot;out-boundary.pgm&quot;, output);</span></span>
+<span class="source-line" id="line-57" data-what="Печатаем итог и возвращаем код завершения." data-how="При true report печатает PASS и возвращает EXIT_SUCCESS, при false — FAIL и EXIT_FAILURE." data-why="Результат сравнений виден и человеку в выводе, и скрипту по коду завершения."><span class="line-no" aria-hidden="true">57</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-58"><span class="line-no" aria-hidden="true">58</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь стык 31/32, затем всю маску</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Стык 31/32 (35 × 1): CPU = 2, GPU = 2 выделенных пикселей, несовпадений = 0
+x = 30..33: 255 0 0 255 (ожидаем 255 0 0 255)
+Маска 193 × 217: CPU = 379, GPU = 379 выделенных пикселей, несовпадений = 0
+PASS</code></pre>
+<p class="l04-result">Сверь четыре байта вокруг стыка: 255 0 0 255. В сохранённом запуске на полной маске — 379 пикселей боковых краёв и ни одного расхождения с CPU. PASS означает, что оба выхода совпали с расчётом на CPU по всем пикселям и прошла отдельная проверка стыка. Программа сохраняет выход GPU в out-boundary.pgm только после успешных проверок.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#warp-synchronization-function" target="_blank" rel="noopener">NVIDIA: __syncwarp(), маска участников и порядок доступа к памяти</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a><a href="../warp-shuffle/index.html" target="_blank" rel="noopener">Посмотри второй способ →</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

@@ -77,6 +77,10 @@ instance/
 !/docs/SUBMISSIONS.md
 !/docs/SUBMISSION_CONTRACT.md
 
+# Local working files
+/reference/
+/tools/
+
 # PyBuilder
 .pybuilder/
 target/

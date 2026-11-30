@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Транспонируем матрицу · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Транспонируем матрицу</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Транспонируем матрицу</h1><p class="lead">У чисел 2 и 5 два писателя, но один читатель. Проследи, как они попадают в одну строку результата.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Два варпа: до и после общего барьера</h2>
+<div class="flow-figure">  <style>
+    .transpose-figure { margin: 0; max-width: 60rem; }
+    .transpose-flow {
+      display: grid;
+      grid-template: "write-0 wait read" auto "write-1 wait skip" auto / minmax(0, 1fr) minmax(0, .7fr) minmax(0, 1.2fr);
+      gap: 12px 30px;
+    }
+    #transpose-write { grid-area: write-0; }
+    #transpose-write-next { grid-area: write-1; }
+    #transpose-wait { grid-area: wait; }
+    #transpose-read { grid-area: read; }
+    #transpose-skip {
+      grid-area: skip;
+      background: color-mix(in srgb, var(--paper) 94%, var(--ink));
+      color: var(--muted);
+    }
+    .transpose-flow .l04-stage {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 12px 14px;
+      font-size: .9rem;
+      line-height: 1.4;
+    }
+    .transpose-flow h3 { color: var(--ink); text-wrap: wrap; }
+    .transpose-flow code:not(.l04-cell) { font-size: 1em; }
+    .transpose-flow dl { margin-bottom: 0; }
+    .transpose-flow dd { margin: 0; }
+    .transpose-slots { display: flex; gap: .75em; }
+    .transpose-slots > div { text-align: center; }
+    .transpose-slots dd { margin-top: 3px; }
+    .transpose-rows { display: grid; gap: 4px; }
+    .transpose-rows > div { display: flex; align-items: baseline; }
+    .transpose-rows dt::after { content: '→' / ''; margin-inline: .55em; color: var(--muted); }
+    .transpose-flow :is(#transpose-wait, .transpose-after)::before,
+    .transpose-flow #transpose-wait::after {
+      content: '→' / '';
+      position: absolute;
+      top: 50%;
+      right: calc(100% + 4px);
+      width: 22px;
+      color: var(--purple-ink);
+      text-align: center;
+      transform: translateY(-50%);
+    }
+    .transpose-flow #transpose-wait::before { top: 25%; }
+    .transpose-flow #transpose-wait::after { top: 75%; }
+    #transpose-read .transpose-condition code { white-space: nowrap; }
+    .flow-figure .transpose-figure figcaption { margin: 12px 0 0; font-size: .9rem; font-weight: 400; }
+    .transpose-figure figcaption code { font-size: 1em; }
+    @media (max-width: 820px) {
+      .transpose-flow { grid-template: "write-0" "write-1" "wait" "read" "skip" / minmax(0, 1fr); gap: 8px; }
+      .transpose-flow :is(#transpose-wait, #transpose-read) { margin-top: 14px; }
+      .transpose-flow #transpose-skip::before, .transpose-flow #transpose-wait::after { content: none; }
+      .transpose-flow :is(#transpose-wait, #transpose-read)::before {
+        content: '↓' / '';
+        position: absolute;
+        inset: auto auto calc(100% + 1px) 12px;
+        width: 22px;
+        line-height: 20px;
+        text-align: center;
+        color: var(--purple-ink);
+        transform: none;
+      }
+    }
+  </style>
+  <figure class="transpose-figure">
+    <div class="transpose-flow">
+      <section id="transpose-write" class="l04-stage transpose-write">
+        <h3 class="l04-stage-label">Варп 0 · <code>y=0</code></h3>
+        <p>В строку <code>tile[0]</code> пишут только:</p>
+        <dl class="transpose-slots">
+          <div><dt><code>x=0</code></dt><dd class="l04-cell">1</dd></div>
+          <div><dt><code>x=1</code></dt><dd class="l04-cell" data-focus>2</dd></div>
+          <div><dt><code>x=2</code></dt><dd class="l04-cell">3</dd></div>
+        </dl>
+        <p><code>x=3…31</code> не пишут.</p>
+      </section>
+      <section id="transpose-write-next" class="l04-stage transpose-write">
+        <h3 class="l04-stage-label">Варп 1 · <code>y=1</code></h3>
+        <p>В строку <code>tile[1]</code> пишут только:</p>
+        <dl class="transpose-slots">
+          <div><dt><code>x=0</code></dt><dd class="l04-cell">4</dd></div>
+          <div><dt><code>x=1</code></dt><dd class="l04-cell" data-focus>5</dd></div>
+          <div><dt><code>x=2</code></dt><dd class="l04-cell">6</dd></div>
+        </dl>
+        <p><code>x=3…31</code> не пишут.</p>
+      </section>
+      <section id="transpose-wait" class="l04-stage" data-kind="wait">
+        <h3 class="l04-stage-label">Один барьер блока</h3>
+        <p><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#thread-block-synchronization-functions" target="_blank" rel="external noopener" title="NVIDIA: барьер блока __syncthreads()"><code>__syncthreads()</code></a> стоит вне <code>if</code>.</p>
+        <p><strong>Все 64 потока</strong> доходят до барьера, даже те, что не писали. После него обе строки <code>tile</code> видны читателям.</p>
+      </section>
+      <section id="transpose-read" class="l04-stage transpose-after" data-kind="out">
+        <h3 class="l04-stage-label">Варп 0 · <code>y=0</code></h3>
+        <p>Работают только три потока: <span class="transpose-condition"><code>y == 0 &amp;&amp; x &lt; 3</code></span>.</p>
+        <p>Каждый читает обе ячейки столбца <code>x</code> в <code>tile</code> и пишет строку <code>x</code> результата:</p>
+        <dl class="transpose-rows">
+          <div><dt><code>x=0</code></dt><dd class="l04-cell">[1 4]</dd></div>
+          <div><dt><code>x=1</code></dt><dd class="l04-cell" data-focus>[2 5]</dd></div>
+          <div><dt><code>x=2</code></dt><dd class="l04-cell">[3 6]</dd></div>
+        </dl>
+      </section>
+      <section id="transpose-skip" class="l04-stage transpose-after">
+        <h3 class="l04-stage-label">Варп 1 · <code>y=1</code></h3>
+        <p><strong>Не читает и не пишет.</strong> После барьера все его потоки пропускают ветку: <code>y == 0</code> для них ложно.</p>
+      </section>
+    </div>
+    <figcaption class="l04-caption"><strong>Трасса <code>x=1</code>.</strong> Потоки <code>(1,0)</code> и <code>(1,1)</code> записали 2 и 5 в разные строки <code>tile</code>. После барьера один поток <code>(1,0)</code> забирает оба числа и пишет <code>[2 5]</code>.</figcaption>
+  </figure>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Код: шесть чисел и один барьер блока</h2>
+<div class="actions"><a href="block-transpose.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается. upload(ptr) переносит n элементов с CPU в буфер GPU. download(ptr) переносит n элементов из буфера GPU по адресу ptr на CPU. После возврата данные можно читать.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>transpose(const int* input, int* output)</code></dt><dd>Наше ядро получает указатели на два массива в памяти GPU: читает матрицу 2×3 из input и записывает матрицу 3×2 в output. Оба массива хранят числа построчно.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>__syncthreads()</code></dt><dd>Барьер потоков одного блока, а не всего GPU. После барьера потоки блока видят записи друг друга в общую память, сделанные до него.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-29">Строка 29</a>: Посмотри на &lt;&lt;&lt;1, dim3(32, 2)&gt;&gt;&gt;: число 1 задаёт один блок, а dim3 — его форму. При y = 0 получаем варп 0, при y = 1 — варп 1; в каждом x идёт от 0 до 31.</p><p><a href="#line-9">Строка 9</a>: Найди y по обе стороны присваивания: он выбирает одну и ту же строку во входе и в tile. В неё пишут только потоки с x = 0, 1, 2.</p><p><a href="#line-12">Строка 12</a>: Сравни со строкой 9: запись делают шесть потоков, а к барьеру вне if доходят все 64. После него варп 0 может прочитать обе строки tile.</p><p><a href="#line-16">Строка 16</a>: После барьера найди, кто читает tile и пишет в output: только x = 0, 1, 2 при y = 0. Без проверки y оба варпа писали бы в одни и те же ячейки.</p><p><a href="#line-18">Строка 18</a>: Сравни tile[row][x] и output[x * 2 + row]: где x задаёт столбец, а где строку? Проследи, как числа 2 и 5 попадают в одну строку выхода.</p><p><a href="#line-43">Строка 43</a>: Сверь индексы в сравнении на CPU: ячейке (row, col) выхода соответствует ячейка (col, row) входа. Множители 2 и 3 — ширины этих матриц.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общие помощники." data-how="В support.cuh определены DeviceBuffer, check и report; там же подключены заголовки CUDA Runtime и функций печати." data-why="Работу с буферами не дублируем, а запись в tile, барьер и проверку результата оставляем в этом файле."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2"><span class="line-no" aria-hidden="true">2</span><span class="src"></span></span>
+<span class="source-line" id="line-3" data-what="Определяем ядро транспонирования." data-how="__global__ обозначает функцию, которая выполняется на GPU; здесь мы запускаем её с CPU. input и output указывают на два массива в памяти GPU." data-why="Ядро не возвращает значение: результат появляется в массиве по адресу output."><span class="line-no" aria-hidden="true">3</span><span class="src">__global__ void transpose(const int* input, int* output) {</span></span>
+<span class="source-line" id="line-4" data-what="Объявляем в общей памяти массив из двух строк по три int." data-how="Из-за __shared__ массив один на весь блок, а не отдельный у каждого потока. Значения записываем ниже." data-why="Через этот массив варп 0 сможет получить числа, записанные варпом 1, в том числе число 5."><span class="line-no" aria-hidden="true">4</span><span class="src">    __shared__ int tile[2][3];</span></span>
+<span class="source-line" id="line-5" data-what="Берём координату потока вдоль строки блока." data-how="При blockDim.x = 32 значение x идёт от 0 до 31 в каждой строке блока." data-why="Одной координатой связываем столбец исходной матрицы со строкой транспонированной."><span class="line-no" aria-hidden="true">5</span><span class="src">    const int x = threadIdx.x;</span></span>
+<span class="source-line" id="line-6" data-what="Берём координату потока по y." data-how="При dim3(32, 2) линейный номер потока равен x + 32 * y: y = 0 соответствует варпу 0, y = 1 — варпу 1." data-why="По y выбираем, в какую строку tile писать, а после барьера — какой из двух варпов будет читать."><span class="line-no" aria-hidden="true">6</span><span class="src">    const int y = threadIdx.y;</span></span>
+<span class="source-line" id="line-7"><span class="line-no" aria-hidden="true">7</span><span class="src"></span></span>
+<span class="source-line" id="line-8"><span class="line-no" aria-hidden="true">8</span><span class="src comment">    // Варп 0 пишет строку [1 2 3], варп 1 — строку [4 5 6].</span></span>
+<span class="source-line key" id="line-9" data-what="Копируем по одной ячейке из входа в tile." data-how="Индекс y * 3 + x пропускает y полных строк и ещё x элементов. Первые три потока при y = 0 пишут в tile[0], при y = 1 — в tile[1]." data-why="С условием x &lt; 3 ни один поток не выходит за три столбца, а каждую ячейку пишет ровно один поток."><span class="line-no" aria-hidden="true">9</span><span class="src">    if (x &lt; 3) tile[y][x] = input[y * 3 + x];</span></span>
+<span class="source-line" id="line-10"><span class="line-no" aria-hidden="true">10</span><span class="src"></span></span>
+<span class="source-line" id="line-11"><span class="line-no" aria-hidden="true">11</span><span class="src comment">    // Барьер вне if: все 64 потока ждут, пока оба варпа запишут строки.</span></span>
+<span class="source-line key" id="line-12" data-what="Ждём, пока оба варпа запишут свои строки." data-how="Все 64 потока доходят до барьера; после него каждому видны записи в tile, сделанные до барьера. Внутри if (x &lt; 3) его вызвали бы только шесть потоков: для такого условия это некорректно." data-why="Без барьера варп 0 мог бы прочитать строку варпа 1 ещё до записи. Барьера внутри одного варпа здесь не хватит."><span class="line-no" aria-hidden="true">12</span><span class="src">    __syncthreads();</span></span>
+<span class="source-line" id="line-13"><span class="line-no" aria-hidden="true">13</span><span class="src"></span></span>
+<span class="source-line" id="line-14"><span class="line-no" aria-hidden="true">14</span><span class="src comment">    // Только варп 0 читает обе строки и строит три строки выхода.</span></span>
+<span class="source-line" id="line-15"><span class="line-no" aria-hidden="true">15</span><span class="src comment">    // Поток x = 1 берёт 2 из tile[0][1] и 5 из tile[1][1].</span></span>
+<span class="source-line key" id="line-16" data-what="Выбираем читателей уже после общего барьера." data-how="y == 0 оставляет варп 0, а x &lt; 3 — его потоки 0, 1 и 2." data-why="Без проверки y оба варпа попытались бы записать одни и те же ячейки выхода: адрес записи ниже зависит от x, но не от y."><span class="line-no" aria-hidden="true">16</span><span class="src">    if (y == 0 &amp;&amp; x &lt; 3) {</span></span>
+<span class="source-line" id="line-17" data-what="Перебираем две строки исходного тайла." data-how="Каждый из трёх читателей выполняет два шага: row = 0 и row = 1. При фиксированном x это два числа одного столбца tile." data-why="Один входной столбец становится одной выходной строкой из двух чисел."><span class="line-no" aria-hidden="true">17</span><span class="src">        for (int row = 0; row &lt; 2; ++row)</span></span>
+<span class="source-line key" id="line-18" data-what="За один шаг переносим одну ячейку из tile в output." data-how="При x = 1 на шаге row = 0 копируем tile[0][1] (число 2) в output[2], а на шаге row = 1 — tile[1][1] (число 5) в output[3]." data-why="В выходе по два столбца: x * 2 находит начало строки результата, а row выбирает в ней первый или второй столбец."><span class="line-no" aria-hidden="true">18</span><span class="src">            output[x * 2 + row] = tile[row][x];</span></span>
+<span class="source-line" id="line-19" data-what="Закрываем ветку чтения и записи результата." data-how="До этой скобки доходят только три потока варпа 0, каждый после двух записей." data-why="Новых обращений к tile нет, поэтому второй барьер для обмена через tile не нужен."><span class="line-no" aria-hidden="true">19</span><span class="src">    }</span></span>
+<span class="source-line" id="line-20" data-what="Здесь заканчивается работа каждого потока ядра." data-how="Читатели доходят сюда после своих записей; остальные пропускают ветку чтения." data-why="Эта скобка не добавляет барьера."><span class="line-no" aria-hidden="true">20</span><span class="src">}</span></span>
+<span class="source-line" id="line-21"><span class="line-no" aria-hidden="true">21</span><span class="src"></span></span>
+<span class="source-line" id="line-22" data-what="Здесь начинается main." data-how="В отличие от transpose, main выполняется на CPU: из него запускаем ядро и забираем ответ." data-why="Здесь же проверяем ответ по исходной матрице на CPU, не используя tile."><span class="line-no" aria-hidden="true">22</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-23" data-what="Задаём исходную матрицу прямо в программе." data-how="Шесть чисел лежат построчно: input[0…2] — 1 2 3, input[3…5] — 4 5 6." data-why="Столбец с индексом 1 содержит ровно 2 и 5: его легко проследить на схеме и в выводе."><span class="line-no" aria-hidden="true">23</span><span class="src">    const int input[6] = {1, 2, 3, 4, 5, 6};</span></span>
+<span class="source-line" id="line-24" data-what="Готовим место для результата на CPU." data-how="output содержит шесть int, изначально равных нулю. После download здесь будут три строки по два числа." data-why="Печатаем фактический ответ GPU, а не заранее подготовленную транспонированную матрицу."><span class="line-no" aria-hidden="true">24</span><span class="src">    int output[6] = {};</span></span>
+<span class="source-line" id="line-25" data-what="Выделяем два массива на GPU." data-how="Каждый DeviceBuffer&lt;int&gt;(6) выделяет 6 * sizeof(int) байтов через cudaMalloc. Это ещё не заполнение массива." data-why="Матрицы 2×3 и 3×2 занимают по шесть int, но вход и выход храним отдельно."><span class="line-no" aria-hidden="true">25</span><span class="src">    DeviceBuffer&lt;int&gt; d_input(6), d_output(6);</span></span>
+<span class="source-line" id="line-26" data-what="Копируем исходную матрицу с CPU на GPU." data-how="upload(input) через cudaMemcpy переносит все шесть int из input в d_input: длина задана при создании буфера." data-why="Ядро читает из d_input, а исходный массив на CPU остаётся для проверки."><span class="line-no" aria-hidden="true">26</span><span class="src">    d_input.upload(input);</span></span>
+<span class="source-line" id="line-27" data-what="Заполняем выход на GPU нулями." data-how="upload(output) копирует шесть нулевых int из массива output на CPU в буфер d_output на GPU." data-why="Ядро должно заменить все нули числами от 1 до 6. Пропуск записи даст несовпадение на CPU."><span class="line-no" aria-hidden="true">27</span><span class="src">    d_output.upload(output);</span></span>
+<span class="source-line" id="line-28"><span class="line-no" aria-hidden="true">28</span><span class="src"></span></span>
+<span class="source-line key" id="line-29" data-what="Ставим запуск transpose в очередь CUDA по умолчанию." data-how="Число 1 задаёт один блок, dim3(32, 2) — его размеры по x и y, по z остаётся 1. d_input.data и d_output.data — указатели на память GPU, а не копии массивов." data-why="Оба варпа попадают в один блок и могут обменяться числами через общий tile."><span class="line-no" aria-hidden="true">29</span><span class="src">    transpose&lt;&lt;&lt;1, dim3(32, 2)&gt;&gt;&gt;(d_input.data, d_output.data);</span></span>
+<span class="source-line" id="line-30" data-what="Проверяем статус сразу после запуска." data-how="cudaGetLastError() возвращает последний код ошибки CUDA Runtime для этого потока CPU и сбрасывает его в cudaSuccess. При ошибке check печатает её в stderr и завершает программу." data-why="Так замечаем, например, неверные размеры блока. Вызов не ждёт ядро: отсутствие ошибки ещё не означает, что ядро успешно отработало."><span class="line-no" aria-hidden="true">30</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-31"><span class="line-no" aria-hidden="true">31</span><span class="src comment">    // Синхронная копия ждёт окончания ядра и возвращает его результат.</span></span>
+<span class="source-line" id="line-32" data-what="Возвращаем транспонированную матрицу на CPU." data-how="download вызывает синхронный cudaMemcpy: после ядра в той же очереди копируем шесть int из d_output на GPU в output на CPU." data-why="При успешном возврате можно читать output. Ожидание на CPU не заменяет барьер между варпами внутри ядра."><span class="line-no" aria-hidden="true">32</span><span class="src">    d_output.download(output);</span></span>
+<span class="source-line" id="line-33"><span class="line-no" aria-hidden="true">33</span><span class="src"></span></span>
+<span class="source-line" id="line-34" data-what="Подписываем исходную матрицу в выводе." data-how="Печатаем размеры: две строки и три столбца. Следующий цикл выводит сам input." data-why="Размеры помогают отличить исходную матрицу от результата с переставленными осями."><span class="line-no" aria-hidden="true">34</span><span class="src">    std::puts(&quot;Вход (2 строки, 3 столбца):&quot;);</span></span>
+<span class="source-line" id="line-35" data-what="Перебираем две строки входа на CPU." data-how="row принимает значения 0 и 1; на каждой итерации печатаем три элемента." data-why="Сверяем вывод с теми двумя строками, которые разные варпы записывают в tile."><span class="line-no" aria-hidden="true">35</span><span class="src">    for (int row = 0; row &lt; 2; ++row)</span></span>
+<span class="source-line" id="line-36" data-what="Печатаем очередную строку входа." data-how="Индексы row * 3, row * 3 + 1 и row * 3 + 2 дают 1 2 3 при row = 0 и 4 5 6 при row = 1." data-why="Явно показываем построчное хранение массива до транспонирования."><span class="line-no" aria-hidden="true">36</span><span class="src">        std::printf(&quot;%d %d %d\n&quot;, input[row * 3], input[row * 3 + 1], input[row * 3 + 2]);</span></span>
+<span class="source-line" id="line-37"><span class="line-no" aria-hidden="true">37</span><span class="src"></span></span>
+<span class="source-line" id="line-38" data-what="Подписываем транспонированную матрицу." data-how="Печатаем её размеры: три строки и два столбца." data-why="По подписи видно, что размеры поменялись местами относительно входа."><span class="line-no" aria-hidden="true">38</span><span class="src">    std::puts(&quot;Выход (3 строки, 2 столбца):&quot;);</span></span>
+<span class="source-line" id="line-39" data-what="Готовим общий признак правильности." data-how="ok начинается с true. При любом несовпадении в проверке он станет false и уже не вернётся в true." data-why="PASS появится только после успешной проверки всех шести элементов."><span class="line-no" aria-hidden="true">39</span><span class="src">    bool ok = true;</span></span>
+<span class="source-line" id="line-40" data-what="Перебираем три строки результата." data-how="row принимает значения 0, 1 и 2. Этот цикл выполняется на CPU после download." data-why="Печатаем и проверяем каждую строку, построенную одним из трёх потоков-читателей."><span class="line-no" aria-hidden="true">40</span><span class="src">    for (int row = 0; row &lt; 3; ++row) {</span></span>
+<span class="source-line" id="line-41" data-what="Печатаем два фактически полученных числа." data-how="Для row = 1 читаем output[2] и output[3]. В сохранённом запуске это 2 и 5." data-why="В выводе виден результат обмена между варпами, а не только общий статус проверки."><span class="line-no" aria-hidden="true">41</span><span class="src">        std::printf(&quot;%d %d\n&quot;, output[row * 2], output[row * 2 + 1]);</span></span>
+<span class="source-line" id="line-42" data-what="Перебираем оба столбца текущей строки выхода." data-how="col принимает значения 0 и 1; проверка ниже выполняется для каждой пары row и col." data-why="Проверяем всю матрицу, а не только наглядную пару 2 и 5."><span class="line-no" aria-hidden="true">42</span><span class="src">        for (int col = 0; col &lt; 2; ++col)</span></span>
+<span class="source-line key" id="line-43" data-what="Проверяем каждую ячейку по исходной матрице." data-how="Для output[row * 2 + col] берём эталон input[col * 3 + row]: меняем строку и столбец местами. При любом отличии ставим ok = false." data-why="Ожидаем строки 1 4, 2 5 и 3 6, а не просто шесть чисел в произвольном порядке."><span class="line-no" aria-hidden="true">43</span><span class="src">            if (output[row * 2 + col] != input[col * 3 + row]) ok = false;</span></span>
+<span class="source-line" id="line-44" data-what="Закрываем цикл по строкам выхода." data-how="За один проход печатаем одну пару и сравниваем два элемента." data-why="Только после всех трёх проходов передаём итоговый ok в report."><span class="line-no" aria-hidden="true">44</span><span class="src">    }</span></span>
+<span class="source-line" id="line-45" data-what="Возвращаем результат проверки." data-how="report печатает PASS при ok == true и возвращает код успеха; иначе печатает FAIL и возвращает код ошибки." data-why="Неверный ответ заметен и читателю, и оболочке, запускающей пример."><span class="line-no" aria-hidden="true">45</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-46" data-what="Выходим из main." data-how="При обычном выходе деструкторы DeviceBuffer вызывают cudaFree: сначала для d_output, затем для d_input." data-why="Память остаётся выделенной до конца проверки; освобождать её вручную не нужно."><span class="line-no" aria-hidden="true">46</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь три строки выхода</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Вход (2 строки, 3 столбца):
+1 2 3
+4 5 6
+Выход (3 строки, 2 столбца):
+1 4
+2 5
+3 6
+PASS</code></pre>
+<p class="l04-result">PASS означает, что все шесть чисел, скопированных с GPU, прошли проверку. Это проверка результата, а не замер скорости.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#thread-block-synchronization-functions" target="_blank" rel="noopener">NVIDIA: барьер блока __syncthreads(), видимость памяти и одинаковое для блока условие</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

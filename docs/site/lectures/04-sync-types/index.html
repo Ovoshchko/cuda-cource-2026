@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Синхронизация и типы данных в CUDA · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../03-memory/lesson.css">
+<link rel="stylesheet" href="../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../index.html">Курс CUDA</a></li>
+<li><a href="../index.html">Лекции</a></li>
+<li><span aria-current="page">Лекция 04</span></li></ol></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p><h1>Синхронизация и типы данных в CUDA</h1>
+<p class="lead">Когда можно читать результат другого потока? В каком типе его сохранить? Сначала разберём это на коротких примерах, затем соберём маску из картинки.</p>
+<p class="lecture-slide-link"><a href="https://docs.google.com/presentation/d/1t2c2o99_1-0W339vSxMoNXdtLqj_0_mCG2E-lgGz3PU/edit" target="_blank" rel="noopener">Слайды лекции 04</a></p></header>
+<section class="course-section" aria-labelledby="part-1"><h2 id="part-1">Когда можно читать результат?</h2><ol class="lesson-overview"><li><a href="block-transpose/index.html">Транспонируем матрицу</a><p>У чисел 2 и 5 два писателя, но один читатель. Проследи, как они попадают в одну строку результата.</p></li><li><a href="warp-shared/index.html">Обозначаем границы через shared memory</a><p>Ядро получает готовую маску, а не рисунок. Находим боковые края: 255 на входе — фигура, 0 — фон.</p></li><li><a href="warp-shuffle/index.html">Обозначаем границы через shuffle</a><p>Находим те же боковые края. Теперь берём соседние пиксели из регистров потоков одного варпа.</p></li><li><a href="count-bright/index.html">Считаем пересвеченные пиксели</a><p>Посмотри, как несколько потоков обновляют один счётчик и почему его нужно обнулять перед каждым кадром.</p></li><li><a href="find-bright/index.html">Находим один пересвеченный пиксель</a><p>Ищем любой пересвеченный пиксель, не обязательно первый по порядку. В общую ячейку записываем его индекс, а не яркость.</p></li><li><a href="normalize-stream/index.html">Осветляем кадр двумя ядрами</a><p>Осветляем кадр так, чтобы его самый яркий пиксель стал белым. В одной очереди сначала ищем максимум, затем меняем яркости.</p></li><li><a href="normalize-grid/index.html">Осветляем кадр одним ядром</a><p>Ищем максимум и осветляем кадр в одном кооперативном ядре. После общего барьера те же потоки пишут выход.</p></li><li><a href="tensor-mean/index.html">Считаем среднее тензора</a><p>Два блока считают по частичной сумме. Как по общему счётчику понять, какой блок прочитает обе суммы и найдёт среднее восьми чисел?</p></li><li><a href="tensor-fences/index.html">Считаем среднее тензора с fence</a><p>Дан тензор 2×2×2. Посчитай среднее всех восьми элементов за один запуск CUDA-ядра.</p></li><li><a href="stream-events/index.html">Копируем маску на CPU через две очереди</a><p>Строим маску 2×4 на GPU и печатаем её на CPU. В одной очереди копия идёт следом за ядром. Когда очереди разные, cudaMemcpyAsync ставит копию в её очередь, но не связывает её с ядром. Событие задаёт порядок без ожидания ядра на CPU. Перед чтением маски CPU всё равно ждёт окончания копии.</p></li></ol></section><section class="course-section" aria-labelledby="part-2"><h2 id="part-2">В каком типе хранить данные?</h2><ol class="lesson-overview"><li><a href="pixel-clamp/index.html">Осветляем кадр с ограничением яркости</a><p>Прибавляем 50 к яркости серого кадра. От способа записи в байт зависит, останутся ли светлые участки светлыми.</p></li><li><a href="gaussian-rounding/index.html">Гаусс: когда округлять пиксель?</a><p>Гауссову свёртку можно сделать в два прохода: по строкам, затем по столбцу. На одном окне 5×5 видно, как округление между проходами меняет ответ.</p></li><li><a href="half-sum/index.html">Сравниваем суммы в FP16 и FP32</a><p>FP16 хранит все пять входных чисел точно: 2048 и четыре единицы. Но в FP16 мы записываем и промежуточную сумму после каждого сложения. Следующее число, которое можно записать в FP16 после 2048, — 2050. Точная сумма 2049 лежит между ними и округляется до 2048. Единица теряется из суммы, а не из входных данных.</p></li></ol></section><section class="course-section" aria-labelledby="part-3"><h2 id="part-3">Из кадра получаем маску</h2><ol class="lesson-overview"><li><a href="livesey-filter/index.html">Получаем маску из кадра</a><p>На кадре с Ливси проследи две границы: когда очередь копирования может забрать маску с GPU и когда CPU может прочитать скачанные байты.</p></li></ol></section>
+<section class="course-section" aria-labelledby="filters-title"><h2 id="filters-title">Фильтры по шагам</h2>
+<p><a href="filters/index.html">Открыть визуальные разборы Гаусса, Собеля и Оцу</a>. Посмотри, как окно свёртки даёт один пиксель, а порог по гистограмме — маску целиком.</p></section>
+<section class="course-section"><h2>Сборка и запуск</h2><p>В каждом ZIP есть исходник, входные данные и команды запуска.</p></section>
+<nav class="lesson-nav l04-related" aria-label="Навигация курса"><a href="../index.html">← Все лекции</a></nav>
+</main>
+</body>
+</html>

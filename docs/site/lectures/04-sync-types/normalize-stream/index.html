@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Осветляем кадр двумя ядрами · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Осветляем кадр двумя ядрами</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Осветляем кадр двумя ядрами</h1><p class="lead">Осветляем кадр так, чтобы его самый яркий пиксель стал белым. В одной очереди сначала ищем максимум, затем меняем яркости.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Две строки, один общий максимум</h2>
+<div class="flow-figure"><section class="l04-stream-sync" aria-labelledby="block-map-caption" style="text-align: center">
+  <h3 id="block-map-caption" style="margin-bottom: 12px; text-align: left">Два запуска в одном stream: <code>find_max</code> → <code>brighten</code></h3>
+  <ol class="l04-flow" role="list" aria-label="Обработка кадра в одной очереди">
+    <li class="l04-stage">
+      <span class="l04-stage-label">Вход · ищем максимум</span>
+      <div class="l04-pair l04-compact" style="column-gap: 8px">
+        <div class="l04-route" style="padding: 8px 0">
+          <h4 style="margin-top: 0">Блок 0</h4>
+          <code class="l04-cell" style="padding-inline: .18em; white-space: nowrap">[20 30]</code>
+        </div>
+        <div class="l04-route" style="padding: 8px 0">
+          <h4 style="margin-top: 0">Блок 1</h4>
+          <code class="l04-cell" style="padding-inline: .18em; white-space: nowrap">[60 85]</code>
+        </div>
+      </div>
+      <div>
+        <a class="l04-wire" href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomicmax" target="_blank" rel="external noopener" title="NVIDIA: atomicMax()"><code>atomicMax</code></a> в общую ячейку
+        <svg aria-hidden="true" focusable="false" width="100%" height="24" viewBox="0 0 200 24" preserveAspectRatio="none" style="display: block">
+          <path d="M50 1 94 22m-6 0h6l-3-5M150 1l-44 21m6 0h-6l3-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <code class="l04-cell" data-focus>max</code>
+        <p class="l04-caption">Атомик не даёт меньшему числу затереть больший максимум. <a href="../tensor-fences/index.html#atomic-fence-guide" target="_blank" rel="noopener">Полный разбор атомиков и fence</a>.</p>
+      </div>
+    </li>
+    <li class="l04-stage" data-kind="wait">
+    <h3 class="l04-stage-label">Граница запусков</h3>
+    <div>Одна очередь: все блоки завершились до запуска <code>brighten</code>.</div>
+    </li>
+    <li class="l04-stage" data-kind="out">
+      <span class="l04-stage-label">Выход · второй запуск</span>
+      <div>
+        Готовый максимум: <strong class="l04-cell" data-focus>85</strong><br>
+        <span class="l04-wire">Яркость × 255 / max</span>
+        <svg aria-hidden="true" focusable="false" width="100%" height="24" viewBox="0 0 200 24" preserveAspectRatio="none" style="display: block">
+          <path d="M94 1 50 22m6 0h-6l3-5M106 1l44 21m-6 0h6l-3-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+        </svg>
+      </div>
+      <div class="l04-pair l04-compact" style="column-gap: 8px">
+        <div class="l04-route" style="padding: 8px 0">
+          <h4 style="margin-top: 0">Блок 0</h4>
+          <code class="l04-cell" style="padding-inline: .18em; white-space: nowrap">[60 90]</code>
+        </div>
+        <div class="l04-route" style="padding: 8px 0">
+          <h4 style="margin-top: 0">Блок 1</h4>
+          <code class="l04-cell" style="padding-inline: .18em; white-space: nowrap">[180 255]</code>
+        </div>
+      </div>
+    </li>
+  </ol>
+</section>
+<p class="l04-caption">В <a href="../normalize-grid/index.html" target="_blank" rel="noopener">примере №7</a> ту же границу задаёт <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#grid-synchronization" target="_blank" rel="external noopener" title="NVIDIA: grid.sync() — барьер всей сетки"><code>grid.sync()</code></a> внутри одного ядра.</p>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Код: общий максимум и осветление в двух запусках</h2>
+<div class="actions"><a href="normalize-stream.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div><div><dt><code>GrayImage, write_pgm(path, image)</code></dt><dd>Кадр на CPU: width — число столбцов, height — число строк. pixels — плоский массив байтов. Для пикселя (x, y) пропускаем y полных строк и ещё x байтов: y * width + x. write_pgm записывает размеры и байты кадра в PGM P5.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>find_max(input, maximum)</code></dt><dd>Первое ядро. Читает байтовые яркости из input и накапливает максимум всего кадра в одном заранее обнулённом int на GPU.</dd></div><div><dt><code>brighten(input, output, maximum)</code></dt><dd>Второе ядро. Берёт исходные яркости и готовый максимум, пишет новые яркости в отдельный буфер output.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>atomicMax(address, value)</code></dt><dd>Сравнивает значение по адресу address со значением value и атомарно оставляет большее. Возвращает прежнее значение; здесь его не используем.</dd></div><div><dt><code>cudaStream_t</code></dt><dd>Тип дескриптора очереди CUDA. Передаём этот дескриптор в вызовы, которые ставят работу в очередь, и в вызов, который ждёт её завершения.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-5">Строка 5</a>: Сопоставь блоки со строками на схеме: blockIdx.x выбирает строку, threadIdx.x — столбец.</p><p><a href="#line-6">Строка 6</a>: Посмотри, какую ячейку обновляют потоки обоих блоков. atomicMax защищает её обновление, но не ждёт завершения других блоков.</p><p><a href="#line-44">Строка 44</a>: Найди сброс максимума. Он стоит внутри цикла по кадрам, чтобы на чёрном кадре не остался максимум 85 от первого.</p><p><a href="#line-47">Строка 47</a>: Сравни с запуском в строке 45: оба ядра идут в один stream. Поэтому brighten увидит максимум, когда все блоки find_max закончат работу.</p><p><a href="#line-13">Строка 13</a>: Проследи пиксель с яркостью 20 во втором ядре: 20 × 255 / 85 = 60. Берём максимум всего кадра, а не строки. Если максимум равен нулю, пишем 0 без деления.</p><p><a href="#line-53">Строка 53</a>: Найди явное ожидание на CPU: оно стоит после постановки обеих обратных копий в очередь, а не между ядрами.</p><p><a href="#line-65">Строка 65</a>: Сравни две проверки: в строке 57 — максимум кадра, здесь — каждый пиксель. Для чёрного кадра ждём нулевой максимум и нули из ветки без деления в строке 13.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общий заголовок." data-how="Из support.cuh берём GrayImage, DeviceBuffer, check, write_pgm и report. Заголовок есть в том же архиве, что и example.cu." data-why="Выделение памяти и запись PGM оставляем помощникам, а порядок копий и запусков виден в main."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2"><span class="line-no" aria-hidden="true">2</span><span class="src"></span></span>
+<span class="source-line" id="line-3"><span class="line-no" aria-hidden="true">3</span><span class="src comment">// Один блок на строку, один поток на пиксель; максимум общий для всех блоков.</span></span>
+<span class="source-line" id="line-4" data-what="Объявляем ядро поиска максимума кадра." data-how="__global__ помечает функцию как ядро GPU: запускаем её из main через &lt;&lt;&lt;…&gt;&gt;&gt;. input указывает на байты яркости, maximum — на общий int на GPU." data-why="Каждый блок может читать свою строку, а итоговый максимум нужен один на весь кадр."><span class="line-no" aria-hidden="true">4</span><span class="src">__global__ void find_max(const std::uint8_t* input, int* maximum) {</span></span>
+<span class="source-line key" id="line-5" data-what="Находим индекс пикселя в массиве." data-how="Сдвигаемся на blockIdx.x строк по blockDim.x пикселей, затем на threadIdx.x столбцов. У блока 1 и потока 0 индекс 2: это яркость 60 первого кадра." data-why="Ровно height блоков по width потоков покрывают весь кадр без проверки границ."><span class="line-no" aria-hidden="true">5</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line key" id="line-6" data-what="Атомарно учитываем яркость в общем максимуме." data-how="atomicMax сравнивает int(input[i]) с *maximum и записывает большее как одну неделимую операцию." data-why="Блоки могут обновлять одну ячейку в любом порядке. Это не барьер: окончательный максимум читаем только в следующем ядре."><span class="line-no" aria-hidden="true">6</span><span class="src">    atomicMax(maximum, int(input[i]));</span></span>
+<span class="source-line" id="line-7"><span class="line-no" aria-hidden="true">7</span><span class="src">}</span></span>
+<span class="source-line" id="line-8"><span class="line-no" aria-hidden="true">8</span><span class="src"></span></span>
+<span class="source-line" id="line-9" data-what="Объявляем отдельное ядро осветления." data-how="input и output указывают на разные буферы GPU: читаем первый, пишем во второй. На следующей строке maximum передаём как указатель на int только для чтения." data-why="Отделяем запись новых яркостей от поиска общего максимума: к началу brighten поиск уже закончен."><span class="line-no" aria-hidden="true">9</span><span class="src">__global__ void brighten(const std::uint8_t* input, std::uint8_t* output,</span></span>
+<span class="source-line" id="line-10"><span class="line-no" aria-hidden="true">10</span><span class="src">                         const int* maximum) {</span></span>
+<span class="source-line" id="line-11" data-what="Находим тот же пиксель, что и при поиске максимума." data-how="Запускаем те же height блоков по width потоков и снова берём индекс строки и столбца." data-why="Каждый поток пишет в свою ячейку output[i]; атомарная запись не нужна."><span class="line-no" aria-hidden="true">11</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line" id="line-12" data-what="Читаем готовый общий максимум." data-how="Разыменовываем maximum: все потоки берут один и тот же int." data-why="Даже поток из строки [20, 30] масштабирует пиксель по 85, а не по максимуму своей строки."><span class="line-no" aria-hidden="true">12</span><span class="src">    const int value = *maximum;</span></span>
+<span class="source-line key" id="line-13" data-what="Записываем новую яркость в output[i]." data-how="Если максимум положительный, умножаем текущую яркость на 255 в int и делим на максимум целочисленно. При нулевом максимуме записываем 0 без деления." data-why="Самый яркий пиксель ненулевого кадра станет белым, а полностью чёрный кадр останется чёрным."><span class="line-no" aria-hidden="true">13</span><span class="src">    output[i] = value == 0 ? 0 : int(input[i]) * 255 / value;</span></span>
+<span class="source-line" id="line-14"><span class="line-no" aria-hidden="true">14</span><span class="src">}</span></span>
+<span class="source-line" id="line-15"><span class="line-no" aria-hidden="true">15</span><span class="src"></span></span>
+<span class="source-line" id="line-16"><span class="line-no" aria-hidden="true">16</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-17" data-what="Задаём размеры кадра и число пикселей." data-how="В кадре height строк по width пикселей, всего count = width * height." data-why="По этим размерам выделяем память и назначаем по одному потоку каждому пикселю."><span class="line-no" aria-hidden="true">17</span><span class="src">    constexpr int width = 2, height = 2, count = width * height;</span></span>
+<span class="source-line" id="line-18" data-what="Задаём первый кадр на CPU." data-how="Яркости идут строка за строкой: [20, 30], затем [60, 85]." data-why="У строк разные максимумы, поэтому на этом кадре видно, взяли мы максимум строки или всего кадра."><span class="line-no" aria-hidden="true">18</span><span class="src">    const GrayImage cases[] = {{width, height, {20, 30, 60, 85}},</span></span>
+<span class="source-line" id="line-19" data-what="Добавляем полностью чёрный кадр." data-how="У второго GrayImage те же размеры, но все яркости нулевые; код запускает те же операции." data-why="Проверяем, что максимум предыдущего кадра не сохранился, а деления на ноль не произошло."><span class="line-no" aria-hidden="true">19</span><span class="src">                               {width, height, {0, 0, 0, 0}}};</span></span>
+<span class="source-line" id="line-20" data-what="Выделяем на GPU два массива байтов." data-how="DeviceBuffer передаёт cudaMalloc размер в байтах: count * sizeof(std::uint8_t), здесь 4. Через .data получаем указатель на выделенную память." data-why="Сохраняем исходные яркости в input, а осветлённые пишем в отдельный output."><span class="line-no" aria-hidden="true">20</span><span class="src">    DeviceBuffer&lt;std::uint8_t&gt; input(count), output(count);</span></span>
+<span class="source-line" id="line-21" data-what="Выделяем на GPU место для общего максимума." data-how="Аргумент 1 означает один элемент типа int, а не один байт. cudaMalloc его не обнуляет." data-why="Используем ту же ячейку для обоих кадров и задаём начальное значение перед каждым поиском."><span class="line-no" aria-hidden="true">21</span><span class="src">    DeviceBuffer&lt;int&gt; maximum(1);</span></span>
+<span class="source-line" id="line-22"><span class="line-no" aria-hidden="true">22</span><span class="src">    cudaStream_t stream;</span></span>
+<span class="source-line" id="line-23" data-what="Создаём очередь CUDA." data-how="cudaStreamCreate записывает дескриптор по адресу &amp;stream, а check проверяет возвращённый статус." data-why="Получаем очередь, в которую поставим обе фазы и все копии."><span class="line-no" aria-hidden="true">23</span><span class="src">    check(cudaStreamCreate(&amp;stream));</span></span>
+<span class="source-line" id="line-24" data-what="Начинаем общую проверку с успеха." data-how="ok хранит результат всех сравнений обоих кадров; найденное несовпадение делает его false." data-why="Ошибка первого кадра не должна исчезнуть после успешной проверки второго."><span class="line-no" aria-hidden="true">24</span><span class="src">    bool ok = true;</span></span>
+<span class="source-line" id="line-25"><span class="line-no" aria-hidden="true">25</span><span class="src"></span></span>
+<span class="source-line" id="line-26" data-what="Обрабатываем два кадра по очереди." data-how="test выбирает cases[0], затем cases[1]. Буферы GPU и созданный stream используем повторно." data-why="На втором кадре видно, почему maximum нужно сбрасывать перед каждым поиском, а не только при выделении памяти."><span class="line-no" aria-hidden="true">26</span><span class="src">    for (int test = 0; test &lt; 2; ++test) {</span></span>
+<span class="source-line" id="line-27"><span class="line-no" aria-hidden="true">27</span><span class="src">        const auto&amp; image = cases[test];</span></span>
+<span class="source-line" id="line-28" data-what="Готовим место для результата на CPU." data-how="GrayImage result хранит размеры кадра и вектор из count байтов. Из output в этот вектор придут яркости с GPU." data-why="Печатаем, сравниваем и сохраняем фактический выход, не эталон."><span class="line-no" aria-hidden="true">28</span><span class="src">        GrayImage result{width, height, std::vector&lt;std::uint8_t&gt;(count)};</span></span>
+<span class="source-line" id="line-29"><span class="line-no" aria-hidden="true">29</span><span class="src"></span></span>
+<span class="source-line" id="line-30"><span class="line-no" aria-hidden="true">30</span><span class="src comment">        // CPU независимо находит один максимум для всего кадра.</span></span>
+<span class="source-line" id="line-31" data-what="Задаём начальный максимум для CPU-проверки." data-how="Начинаем с 0: яркости хранятся в uint8_t и не бывают отрицательными." data-why="Считаем максимум по входному кадру, не используя значение с GPU."><span class="line-no" aria-hidden="true">31</span><span class="src">        int cpu_max = 0;</span></span>
+<span class="source-line" id="line-32"><span class="line-no" aria-hidden="true">32</span><span class="src">        for (auto pixel : image.pixels) {</span></span>
+<span class="source-line" id="line-33" data-what="Обновляем максимум на CPU." data-how="Когда очередной pixel больше cpu_max, запоминаем его вместо прежнего значения." data-why="На CPU обходим пиксели по одному, поэтому здесь не нужен atomicMax."><span class="line-no" aria-hidden="true">33</span><span class="src">            if (pixel &gt; cpu_max) cpu_max = pixel;</span></span>
+<span class="source-line" id="line-34"><span class="line-no" aria-hidden="true">34</span><span class="src">        }</span></span>
+<span class="source-line" id="line-35" data-what="Готовим массив ожидаемых яркостей на CPU." data-how="В expected по одному байту на каждый из width * height пикселей. Следующий цикл заполняет их из исходного кадра." data-why="Сверяем каждый выходной пиксель, а не только максимум."><span class="line-no" aria-hidden="true">35</span><span class="src">        std::vector&lt;std::uint8_t&gt; expected(count);</span></span>
+<span class="source-line" id="line-36"><span class="line-no" aria-hidden="true">36</span><span class="src">        for (int i = 0; i &lt; count; ++i) {</span></span>
+<span class="source-line" id="line-37" data-what="Вычисляем ожидаемый пиксель на CPU." data-how="Используем найденный CPU-максимум: при нуле записываем 0, иначе int(image.pixels[i]) × 255 / cpu_max." data-why="Целочисленное правило то же, что на GPU, но эталон не зависит от gpu_max или output."><span class="line-no" aria-hidden="true">37</span><span class="src">            expected[i] = cpu_max == 0 ? 0 : int(image.pixels[i]) * 255 / cpu_max;</span></span>
+<span class="source-line" id="line-38"><span class="line-no" aria-hidden="true">38</span><span class="src">        }</span></span>
+<span class="source-line" id="line-39"><span class="line-no" aria-hidden="true">39</span><span class="src"></span></span>
+<span class="source-line" id="line-40"><span class="line-no" aria-hidden="true">40</span><span class="src comment">        // В одной очереди: копия → обнуление → общий максимум → осветление → копии.</span></span>
+<span class="source-line" id="line-41" data-what="Готовим на CPU место для максимума с GPU." data-how="Копия в строке 51 запишет значение по адресу &amp;gpu_max вместо начального −1." data-why="Это место для чтения результата, а не начальное значение для atomicMax: его задаём отдельно в строке 44."><span class="line-no" aria-hidden="true">41</span><span class="src">        int gpu_max = -1;</span></span>
+<span class="source-line" id="line-42" data-what="Задаём буферы для копирования входного кадра." data-how="Сначала указываем получателя input.data, затем источник image.pixels.data(). count здесь — число байтов: один байт на пиксель." data-why="Передаём на GPU весь кадр, чтобы следующий поиск мог прочитать обе строки."><span class="line-no" aria-hidden="true">42</span><span class="src">        check(cudaMemcpyAsync(input.data, image.pixels.data(), count,</span></span>
+<span class="source-line" id="line-43" data-what="Указываем направление загрузки и очередь." data-how="cudaMemcpyHostToDevice означает «с CPU на GPU»; stream — та же очередь, в которой запустится find_max." data-why="Ядро начнёт читать вход после копии. Вектор лежит в обычной, незакреплённой памяти CPU: суффикс Async не обещает немедленного возврата из вызова."><span class="line-no" aria-hidden="true">43</span><span class="src">                              cudaMemcpyHostToDevice, stream));</span></span>
+<span class="source-line key" id="line-44" data-what="Обнуляем общий максимум перед поиском." data-how="cudaMemsetAsync в том же stream записывает нули в каждый из sizeof(int) байтов по адресу maximum.data. Для неотрицательных яркостей начинаем с 0." data-why="Сброс завершится до find_max. Если бы ячейку обнулял один блок внутри ядра, другой блок мог бы обновить максимум ещё до сброса."><span class="line-no" aria-hidden="true">44</span><span class="src">        check(cudaMemsetAsync(maximum.data, 0, sizeof(int), stream));</span></span>
+<span class="source-line" id="line-45" data-what="Ставим поиск общего максимума в очередь." data-how="height и width задают по блоку на строку и по потоку на пиксель. Третий аргумент — 0 байтов динамической общей памяти на блок, четвёртый — stream." data-why="Поиск начнётся после копии кадра и сброса максимума."><span class="line-no" aria-hidden="true">45</span><span class="src">        find_max&lt;&lt;&lt;height, width, 0, stream&gt;&gt;&gt;(input.data, maximum.data);</span></span>
+<span class="source-line" id="line-46" data-what="Проверяем статус CUDA сразу после запуска find_max." data-how="cudaGetLastError читает и сбрасывает последнюю ошибку CUDA для текущего потока CPU. check прерывает программу при ошибке." data-why="Так замечаем ошибку постановки ядра в очередь. Вызов может сообщить и о более ранней асинхронной ошибке, но не ждёт выполнения find_max."><span class="line-no" aria-hidden="true">46</span><span class="src">        check(cudaGetLastError());</span></span>
+<span class="source-line key" id="line-47" data-what="Ставим осветление вслед за поиском." data-how="brighten запускаем с той же сеткой и тем же stream, передавая исходный input, отдельный output и общий maximum." data-why="Порядок одного stream гарантирует завершение всего find_max до начала brighten. Между ядрами не нужны ни барьер блоков, ни ожидание на CPU."><span class="line-no" aria-hidden="true">47</span><span class="src">        brighten&lt;&lt;&lt;height, width, 0, stream&gt;&gt;&gt;(input.data, output.data, maximum.data);</span></span>
+<span class="source-line" id="line-48" data-what="Проверяем статус CUDA сразу после запуска brighten." data-how="Снова вызываем cudaGetLastError и передаём результат в check. Это не ожидание ядра." data-why="Проверяем постановку второго ядра до того, как попросим скопировать его результат."><span class="line-no" aria-hidden="true">48</span><span class="src">        check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-49" data-what="Запрашиваем копию новых яркостей на CPU." data-how="Получатель — result.pixels.data(), источник — output.data. Передаём count байтов; следующая строка задаёт GPU → CPU и тот же stream." data-why="Копия получит кадр после brighten. CPU читает вектор после ожидания в строке 53."><span class="line-no" aria-hidden="true">49</span><span class="src">        check(cudaMemcpyAsync(result.pixels.data(), output.data, count,</span></span>
+<span class="source-line" id="line-50"><span class="line-no" aria-hidden="true">50</span><span class="src">                              cudaMemcpyDeviceToHost, stream));</span></span>
+<span class="source-line" id="line-51" data-what="Запрашиваем копию общего максимума на CPU." data-how="Копируем sizeof(int) байтов из maximum.data в адрес CPU-переменной gpu_max; направление DeviceToHost и stream указаны в следующей строке." data-why="Можем отдельно сверить атомарный поиск с cpu_max, а не судить о нём только по картинке."><span class="line-no" aria-hidden="true">51</span><span class="src">        check(cudaMemcpyAsync(&amp;gpu_max, maximum.data, sizeof(int),</span></span>
+<span class="source-line" id="line-52"><span class="line-no" aria-hidden="true">52</span><span class="src">                              cudaMemcpyDeviceToHost, stream));</span></span>
+<span class="source-line key" id="line-53" data-what="Ждём завершения нашей очереди на CPU." data-how="cudaStreamSynchronize(stream) ждёт ранее поставленную работу в этом stream, не во всех очередях устройства. check проверяет возвращённый статус, который может сообщить и об ошибке выполнения ядра." data-why="После успешного ожидания читаем оба результата на CPU: result.pixels и gpu_max. Между самими ядрами такого ожидания не было."><span class="line-no" aria-hidden="true">53</span><span class="src">        check(cudaStreamSynchronize(stream));</span></span>
+<span class="source-line" id="line-54"><span class="line-no" aria-hidden="true">54</span><span class="src"></span></span>
+<span class="source-line" id="line-55" data-what="Печатаем два независимо полученных максимума." data-how="В следующей строке подставляем подпись кадра, gpu_max из копии и cpu_max из последовательного обхода входа." data-why="В выводе можно сразу сверить 85 для первого кадра и 0 для чёрного."><span class="line-no" aria-hidden="true">55</span><span class="src">        std::printf(&quot;%s: максимум GPU = %d, CPU = %d\n&quot;,</span></span>
+<span class="source-line" id="line-56"><span class="line-no" aria-hidden="true">56</span><span class="src">                    test == 0 ? &quot;Кадр&quot; : &quot;Чёрный кадр&quot;, gpu_max, cpu_max);</span></span>
+<span class="source-line" id="line-57" data-what="Проверяем максимум и сохраняем прошлые ошибки." data-how="Сравниваем gpu_max с cpu_max и объединяем результат с прежним ok через &amp;&amp;." data-why="Совпадение на втором кадре не должно отменить несовпадение на первом."><span class="line-no" aria-hidden="true">57</span><span class="src">        ok = (gpu_max == cpu_max) &amp;&amp; ok;</span></span>
+<span class="source-line" id="line-58"><span class="line-no" aria-hidden="true">58</span><span class="src">        for (int row = 0; row &lt; height; ++row) {</span></span>
+<span class="source-line" id="line-59" data-what="Находим первый пиксель строки." data-how="В плоском массиве пропускаем row полных строк по width пикселей." data-why="От одного смещения берём и исходную строку, и строку после осветления."><span class="line-no" aria-hidden="true">59</span><span class="src">            const int i = row * width;</span></span>
+<span class="source-line" id="line-60" data-what="Печатаем строку до и после осветления." data-how="В каждом из двух массивов берём i и i + 1: в этом примере в строке ровно два пикселя." data-why="Можно сверить выход с той же строкой на схеме."><span class="line-no" aria-hidden="true">60</span><span class="src">            std::printf(&quot;[%3u, %3u] -&gt; [%3u, %3u]\n&quot;,</span></span>
+<span class="source-line" id="line-61"><span class="line-no" aria-hidden="true">61</span><span class="src">                        unsigned(image.pixels[i]), unsigned(image.pixels[i + 1]),</span></span>
+<span class="source-line" id="line-62"><span class="line-no" aria-hidden="true">62</span><span class="src">                        unsigned(result.pixels[i]), unsigned(result.pixels[i + 1]));</span></span>
+<span class="source-line" id="line-63"><span class="line-no" aria-hidden="true">63</span><span class="src">        }</span></span>
+<span class="source-line" id="line-64"><span class="line-no" aria-hidden="true">64</span><span class="src">        for (int i = 0; i &lt; count; ++i) {</span></span>
+<span class="source-line key" id="line-65" data-what="Сравниваем очередной пиксель с эталоном CPU." data-how="Цикл по i от 0 до count − 1 проверяет result.pixels[i] против expected[i]." data-why="Одинаковый максимум сам по себе не доказывает, что все потоки правильно записали свои выходные пиксели."><span class="line-no" aria-hidden="true">65</span><span class="src">            if (result.pixels[i] != expected[i]) {</span></span>
+<span class="source-line" id="line-66" data-what="Сообщаем о несовпадении пикселя." data-how="В stderr выводим индекс i, рассчитанный пиксель GPU и ожидаемый пиксель CPU; значения переданы в следующей строке." data-why="Вместо одного FAIL видно, где и насколько яркости разошлись."><span class="line-no" aria-hidden="true">66</span><span class="src">                std::fprintf(stderr, &quot;Пиксель %d: GPU %u, CPU %u\n&quot;, i,</span></span>
+<span class="source-line" id="line-67"><span class="line-no" aria-hidden="true">67</span><span class="src">                             unsigned(result.pixels[i]), unsigned(expected[i]));</span></span>
+<span class="source-line" id="line-68" data-what="Запоминаем ошибку пикселя." data-how="Присваиваем ok = false внутри ветки несовпадения и продолжаем обход." data-why="В конце программа вернёт ошибку, даже если остальные пиксели совпадут."><span class="line-no" aria-hidden="true">68</span><span class="src">                ok = false;</span></span>
+<span class="source-line" id="line-69"><span class="line-no" aria-hidden="true">69</span><span class="src">            }</span></span>
+<span class="source-line" id="line-70"><span class="line-no" aria-hidden="true">70</span><span class="src">        }</span></span>
+<span class="source-line" id="line-71" data-what="Записываем в PGM кадр с GPU." data-how="test выбирает имя файла. Переданный на следующей строке result даёт размеры для заголовка P5 и байты яркостей." data-why="Сохраняем оба результата по разным путям: чёрный кадр не перезапишет первый."><span class="line-no" aria-hidden="true">71</span><span class="src">        write_pgm(test == 0 ? &quot;out-normalize-stream.pgm&quot; : &quot;out-normalize-stream-black.pgm&quot;,</span></span>
+<span class="source-line" id="line-72"><span class="line-no" aria-hidden="true">72</span><span class="src">                  result);</span></span>
+<span class="source-line" id="line-73"><span class="line-no" aria-hidden="true">73</span><span class="src">    }</span></span>
+<span class="source-line" id="line-74" data-what="Освобождаем очередь CUDA." data-how="Передаём cudaStreamDestroy дескриптор stream. На каждой итерации мы уже дождались работы в этой очереди в строке 53." data-why="Закрываем очередь после последнего кадра; cudaStreamDestroy не заменяет ожидание перед чтением CPU-данных."><span class="line-no" aria-hidden="true">74</span><span class="src">    check(cudaStreamDestroy(stream));</span></span>
+<span class="source-line" id="line-75" data-what="Сообщаем итог сравнения обоих кадров." data-how="report(ok) печатает PASS и возвращает EXIT_SUCCESS при true; иначе печатает FAIL и возвращает EXIT_FAILURE." data-why="Проверка проходит только при совпадении максимума и каждого пикселя на обоих кадрах."><span class="line-no" aria-hidden="true">75</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-76"><span class="line-no" aria-hidden="true">76</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь оба кадра</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Кадр: максимум GPU = 85, CPU = 85
+[ 20,  30] -&gt; [ 60,  90]
+[ 60,  85] -&gt; [180, 255]
+Чёрный кадр: максимум GPU = 0, CPU = 0
+[  0,   0] -&gt; [  0,   0]
+[  0,   0] -&gt; [  0,   0]
+PASS</code></pre>
+<p class="l04-result">Сверь первую часть вывода со схемой. Чёрный кадр проверяется отдельно: при максимуме 0 пропускаем деление и оставляем нули. PASS означает, что максимум и все пиксели обоих кадров совпали с расчётом на CPU.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/archive/13.0.1/cuda-c-programming-guide/index.html#streams" target="_blank" rel="noopener">NVIDIA: порядок операций в Streams</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomicmax" target="_blank" rel="noopener">NVIDIA: атомарный поиск максимума atomicMax</a></li><li><a href="https://docs.nvidia.com/cuda/archive/13.0.1/cuda-c-programming-guide/index.html#explicit-synchronization" target="_blank" rel="noopener">NVIDIA: явная синхронизация и cudaStreamSynchronize</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html#grid-synchronization" target="_blank" rel="noopener">NVIDIA: grid.sync() — барьер всей сетки</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a><a href="../normalize-grid/index.html" target="_blank" rel="noopener">Посмотри второй способ →</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

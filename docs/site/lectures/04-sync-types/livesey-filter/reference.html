@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CPU-эталон: Получаем маску из кадра · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">CPU-эталон: Получаем маску из кадра</span></li></ol></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04 / CPU-проверка</p>
+<h1>CPU-эталон: Получаем маску из кадра</h1>
+<p class="lead">Это <code>reference.hpp</code> из ZIP. Здесь считаем ожидаемый результат на CPU, а CUDA-код остаётся в <a href="index.html#code" target="_blank" rel="noopener">основном листинге</a>.</p></header>
+<section class="l04-support-source" aria-label="Исходник reference.hpp">
+<pre><code>#pragma once
+
+#include &quot;support.cuh&quot;
+
+#include &lt;algorithm&gt;
+#include &lt;array&gt;
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+using Histogram = std::array&lt;unsigned int, 256&gt;;
+
+// CPU: прямая 2D-свёртка, без горизонтального промежуточного буфера.
+inline GrayImage gaussian_cpu(const GrayImage&amp; image) {
+    const int weights[5] = {1, 4, 6, 4, 1};
+    GrayImage result{image.width, image.height,
+                     std::vector&lt;std::uint8_t&gt;(image.pixels.size())};
+    for (int y = 0; y &lt; image.height; ++y) {
+        for (int x = 0; x &lt; image.width; ++x) {
+            int sum = 0;
+            for (int dy = -2; dy &lt;= 2; ++dy) {
+                for (int dx = -2; dx &lt;= 2; ++dx) {
+                    const int xx = std::clamp(x + dx, 0, image.width - 1);
+                    const int yy = std::clamp(y + dy, 0, image.height - 1);
+                    sum += image.pixels[yy * image.width + xx] *
+                           weights[dx + 2] * weights[dy + 2];
+                }
+            }
+            result.pixels[y * image.width + x] = (sum + 128) / 256;
+        }
+    }
+    return result;
+}
+
+// CPU: заново перебираем обе группы для каждого T, независимо от GPU-префикса.
+inline int otsu_cpu(const Histogram&amp; histogram) {
+    int threshold = 0;
+    long double best = -1;
+    for (int t = 0; t &lt; 255; ++t) {
+        std::uint64_t count[2] = {}, sum[2] = {};
+        for (int value = 0; value &lt; 256; ++value) {
+            const int group = value &gt; t;
+            count[group] += histogram[value];
+            sum[group] += std::uint64_t(value) * histogram[value];
+        }
+        if (count[0] == 0 || count[1] == 0) continue;
+        const long double difference = static_cast&lt;long double&gt;(sum[0]) * count[1] -
+                                       static_cast&lt;long double&gt;(sum[1]) * count[0];
+        // Один общий знаменатель: равные оценки не зависят от порядка делений.
+        const long double score = difference * difference /
+                                  (static_cast&lt;long double&gt;(count[0]) * count[1]);
+        if (score &gt; best) {
+            best = score;
+            threshold = t;
+        }
+    }
+    return threshold;  // При равных оценках первый T; без разделения — 0.
+}
+
+inline bool reference_tests() {
+    GrayImage impulse{5, 5, std::vector&lt;std::uint8_t&gt;(25, 0)};
+    impulse.pixels[10] = 22;
+    Histogram split{};
+    split[17] = 3;
+    split[201] = 1;
+    Histogram flat{};
+    flat[42] = 7;
+    return gaussian_cpu(impulse).pixels[12] == 1 &amp;&amp;
+           gaussian_cpu({1, 1, {255}}).pixels[0] == 255 &amp;&amp;
+           otsu_cpu(split) == 17 &amp;&amp; otsu_cpu(flat) == 0;
+}
+
+// Проверяем каждый пиксель и все bins, не только сумму гистограммы.
+inline bool verify(const GrayImage&amp; input, const GrayImage&amp; smooth, const GrayImage&amp; mask,
+                   const Histogram&amp; histogram, int threshold) {
+    const auto expected = gaussian_cpu(input);
+    Histogram bins{};
+    for (auto value : expected.pixels) ++bins[value];
+    const int cpu_threshold = otsu_cpu(bins);
+    std::uint64_t total = 0, white = 0, cpu_white = 0;
+    std::size_t smooth_errors = 0, mask_errors = 0;
+    int bin_errors = 0;
+    for (int value = 0; value &lt; 256; ++value) {
+        total += histogram[value];
+        bin_errors += histogram[value] != bins[value];
+    }
+    for (std::size_t i = 0; i &lt; input.pixels.size(); ++i) {
+        const int expected_mask = expected.pixels[i] &gt; cpu_threshold ? 255 : 0;
+        smooth_errors += smooth.pixels[i] != expected.pixels[i];
+        mask_errors += mask.pixels[i] != expected_mask;
+        white += mask.pixels[i] == 255;
+        cpu_white += expected_mask == 255;
+    }
+    std::printf(&quot;%d×%d: T GPU/CPU = %d/%d; total = %llu/%zu; white GPU/CPU = %llu/%llu\n&quot;,
+                input.width, input.height, threshold, cpu_threshold,
+                static_cast&lt;unsigned long long&gt;(total), input.pixels.size(),
+                static_cast&lt;unsigned long long&gt;(white),
+                static_cast&lt;unsigned long long&gt;(cpu_white));
+    std::printf(&quot;Несовпадения: Gaussian = %zu; bins = %d/256; маска = %zu\n&quot;,
+                smooth_errors, bin_errors, mask_errors);
+    return smooth_errors == 0 &amp;&amp; bin_errors == 0 &amp;&amp; mask_errors == 0 &amp;&amp;
+           total == input.pixels.size() &amp;&amp; threshold == cpu_threshold;
+}
+</code></pre></section>
+<nav class="lesson-nav"><a href="index.html#code" target="_blank" rel="noopener">← Вернуться к листингу</a></nav>
+</main>
+</body>
+</html>

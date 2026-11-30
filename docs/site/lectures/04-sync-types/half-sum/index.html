@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сравниваем суммы в FP16 и FP32 · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Сравниваем суммы в FP16 и FP32</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Сравниваем суммы в FP16 и FP32</h1><p class="lead">FP16 хранит все пять входных чисел точно: 2048 и четыре единицы. Но в FP16 мы записываем и промежуточную сумму после каждого сложения. Следующее число, которое можно записать в FP16 после 2048, — 2050. Точная сумма 2049 лежит между ними и округляется до 2048. Единица теряется из суммы, а не из входных данных.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Один массив, два порядка чтения</h2>
+<div class="flow-figure"><style>
+  .l04-half { display: grid; gap: clamp(1rem, 2.4vw, 1.55rem); max-inline-size: 45rem; }
+  .l04-half-intro { margin-bottom: .45rem; max-inline-size: 64ch; }
+  .l04-half .l04-half-paths {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row;
+    gap: .6rem clamp(.65rem, 2vw, 1.25rem);
+  }
+  .l04-half-route {
+    display: grid; grid-row: span 3; grid-template-rows: subgrid;
+    align-items: start; padding: clamp(10px, 1.5vw, 18px);
+    font-size: .94rem; line-height: 1.45;
+  }
+  .l04-half-route h3 { margin: 0 0 .25rem; }
+  .l04-half-math { font: 700 .94rem/1.45 var(--mono); white-space: nowrap; }
+  .l04-half-cycle { position: relative; padding-inline-start: 1.05rem; }
+  .l04-half-cycle::before, .l04-half-cycle::after {
+    content: ""; position: absolute; border: solid var(--purple-ink);
+  }
+  .l04-half-cycle::before {
+    inset-block: .75em; inset-inline-start: 0; inline-size: .65rem;
+    border-width: 2px 0 2px 2px; border-radius: .4rem 0 0 .4rem;
+  }
+  .l04-half-cycle::after {
+    inset-block-start: calc(.75em - .2rem + 1px); inset-inline-start: .27rem;
+    inline-size: .4rem; block-size: .4rem;
+    border-width: 2px 2px 0 0; transform: rotate(45deg);
+  }
+  .l04-half-arrow { margin-block: .15rem; line-height: 1; }
+  .l04-half-axis { max-inline-size: 16rem; margin: .2rem 0 .35rem; }
+  .l04-half-axis svg { display: block; inline-size: 100%; block-size: 2rem; }
+  .l04-half-axis svg path { vector-effect: non-scaling-stroke; }
+  .l04-half-ticks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); text-align: center; }
+  .l04-half-ticks strong { display: block; font: 700 1rem/1.2 var(--mono); }
+  .l04-half-ticks small { display: block; color: var(--muted); font-size: .73rem; line-height: 1.25; }
+  .l04-half-axis figcaption { margin: .3rem 0 0; font-size: .85rem; font-weight: 400; }
+  .l04-half-repeat { margin: .35rem 0 0 1.05rem; font-size: .85rem; }
+  .l04-half-result { border-top: 1px solid var(--line); padding-top: .4rem; }
+  .l04-half-fp32 dl { margin-bottom: 0; font-size: .84rem; }
+  .l04-half-fp32 dd { margin: .15rem 0 0; font-size: 1.35rem; }
+  @media (max-width: 38rem) {
+    .l04-half .l04-half-paths { grid-template-columns: minmax(0, 1fr); }
+    .l04-half-route { grid-row: auto; grid-template-rows: auto; gap: .6rem; }
+  }
+</style>
+
+<div class="l04-half">
+  <div>
+    <p class="l04-half-intro">Один массив, два порядка. После каждого сложения сохраняем сумму в <a href="https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF__ARITHMETIC.html" target="_blank" rel="external noopener" title="NVIDIA: сложение __hadd в FP16">FP16</a>.</p>
+    <p><a href="https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF__MISC.html" target="_blank" rel="external noopener" title="NVIDIA: преобразования __float2half и __half2float">Вход</a>: <span class="l04-cell">2048</span> <span class="l04-cell">1</span> <span class="l04-cell">1</span> <span class="l04-cell">1</span> <span class="l04-cell">1</span></p>
+  </div>
+
+  <div class="l04-flow l04-half-paths">
+    <section class="l04-route l04-half-route" aria-labelledby="half-forward-title">
+      <header>
+        <h3 id="half-forward-title">Слева направо</h3>
+        <p>Берём: <span class="l04-half-math">2048 → 1 → 1 → 1 → 1</span></p>
+      </header>
+      <div>
+        <div class="l04-half-cycle">
+          <p>В накопителе <strong class="l04-cell">2048</strong></p>
+          <p class="l04-half-arrow" aria-hidden="true">↓</p>
+          <div>
+            <p><strong class="l04-half-math">+1</strong>: точная сумма была бы <strong>2049</strong></p>
+            <figure class="l04-half-axis">
+              <svg class="l04-wire" viewBox="0 0 360 46" preserveAspectRatio="none" fill="none" aria-hidden="true">
+                <path d="M0 39H360 M60 34v10 M300 34v10" stroke="var(--muted)" stroke-width="1.5" />
+                <path d="M180 39v5" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="2 2" />
+                <path d="M180 34C180 2 60 2 60 34 M52 27l8 7 8-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <div class="l04-half-ticks">
+                <div><strong>2048</strong><small>есть в FP16</small></div>
+                <div><strong>2049</strong><small>нет в FP16</small></div>
+                <div><strong>2050</strong><small>есть в FP16</small></div>
+              </div>
+              <figcaption class="l04-caption">2049 ровно посередине: округление к ближайшему чётному выбирает <strong>2048</strong>.</figcaption>
+            </figure>
+          </div>
+          <p class="l04-half-arrow" aria-hidden="true">↓</p>
+          <p>После записи снова <strong class="l04-cell" data-focus>2048</strong></p>
+        </div>
+        <p class="l04-half-repeat">2049 ни разу не записывается: каждый раз прибавляем 1 к 2048.</p>
+      </div>
+      <p class="l04-half-result">Итог FP16: <strong class="l04-cell">2048</strong></p>
+    </section>
+
+    <section class="l04-route l04-half-route" aria-labelledby="half-reverse-title">
+      <header>
+        <h3 id="half-reverse-title">Справа налево</h3>
+        <p>С конца: <span class="l04-half-math">1 → 1 → 1 → 1 → 2048</span></p>
+      </header>
+      <div>
+        <p>Точные суммы единиц: <strong class="l04-half-math">1 → 2 → 3 → 4</strong></p>
+        <p class="l04-half-arrow" aria-hidden="true">↓</p>
+        <p><strong class="l04-half-math">4 + 2048 = 2052</strong></p>
+        <p class="l04-caption">2052 точно представимо в FP16.</p>
+      </div>
+      <p class="l04-half-result">Итог FP16: <strong class="l04-cell">2052</strong></p>
+    </section>
+  </div>
+
+  <details class="l04-detail">
+    <summary>Что значит «чётное» при округлении?</summary>
+    <p class="l04-caption">При равных расстояниях смотрим на младший бит значащей части: у 2048 он равен 0, у 2050 — 1. Выбираем число с битом 0.</p>
+  </details>
+
+  <section class="l04-stage l04-half-fp32">
+    <h3>Тот же вход, <a href="https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF__MISC.html" target="_blank" rel="external noopener" title="NVIDIA: преобразования __float2half и __half2float">накопление в FP32</a></h3>
+    <dl class="l04-pair l04-compact">
+      <div><dt>Слева направо</dt><dd><strong class="l04-cell">2052</strong></dd></div>
+      <div><dt>Справа налево</dt><dd><strong class="l04-cell">2052</strong></dd></div>
+    </dl>
+  </section>
+</div>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Сравни накопители FP16 и FP32</h2>
+<div class="actions"><a href="half-sum.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается. upload(ptr) переносит n элементов с CPU в буфер GPU. download(ptr) переносит n элементов из буфера GPU по адресу ptr на CPU. После возврата данные можно читать.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>sum_both_directions(input, output)</code></dt><dd>Ядро этого примера. Получает указатели на два массива в памяти GPU: читает пять отсчётов FP16 и записывает четыре float. Для каждого направления — сначала сумма из накопителя FP16, затем из FP32.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>__half</code></dt><dd>Тип CUDA для 16-битных чисел с плавающей точкой. В нём храним и входные отсчёты, и один из двух накопителей.</dd></div><div><dt><code>__float2half(x), __half2float(x)</code></dt><dd>Первая функция переводит float в __half и при необходимости округляет; вторая переводит __half во float без потери точности.</dd></div><div><dt><code>__hadd(a, b)</code></dt><dd>Принимает два __half и возвращает сумму тоже в __half. Поэтому промежуточный итог снова ограничен точностью FP16.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-21">Строка 21</a>: Найди общий вход для обоих накопителей: 2048 и четыре единицы. Все пять чисел точно представимы в FP16, так что начнём без потери точности.</p><p><a href="#line-27">Строка 27</a>: Сверь запуск &lt;&lt;&lt;1, 1&gt;&gt;&gt;: один блок с одним потоком. Этот поток сам проходит массив от начала и от конца; сравниваем порядок сложения, а не работу разных потоков.</p><p><a href="#line-9">Строка 9</a>: Сравни i и 4 − i. В первом проходе берём 2048 сразу, во втором — только после четырёх единиц. Сам массив не меняется.</p><p><a href="#line-10">Строка 10</a>: Проследи, что остаётся в sum16 после 2048 + 1. В FP16 точная сумма 2049 округляется до 2048, и следующую единицу снова прибавляем к 2048. С конца успеваем накопить 4, а 4 + 2048 представимо точно.</p><p><a href="#line-11">Строка 11</a>: Сравни с соседней строкой: здесь переводим отсчёт в FP32 до сложения, поэтому 2049, 2050, 2051 и 2052 сохраняются точно.</p><p><a href="#line-13">Строка 13</a>: Посмотри, когда переводим во float здесь: сложение уже закончилось. Из 2048 в FP16 получается 2048 во float, а не 2052.</p><p><a href="#line-41">Строка 41</a>: Сверь эталон с двумя проходами на схеме: в каждой паре сначала сумма FP16, затем FP32. Только первое число отличается от 2052.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общие функции и шаблон буфера." data-how="Из support.cuh берём DeviceBuffer, check и report; там же подключён &lt;cstdio&gt;." data-why="Выделение памяти и проверку статусов можно поручить общему коду, а оба способа сложения остаются видны в листинге."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2" data-what="Подключаем тип и операции CUDA для FP16." data-how="cuda_fp16.h даёт __half, сложение __hadd и преобразования между __half и float." data-why="Нужен не только 16-битный формат входа, но и сложение, которое возвращает сумму в FP16."><span class="line-no" aria-hidden="true">2</span><span class="src">#include &lt;cuda_fp16.h&gt;</span></span>
+<span class="source-line" id="line-3"><span class="line-no" aria-hidden="true">3</span><span class="src"></span></span>
+<span class="source-line" id="line-4" data-what="Определяем ядро для двух проходов по массиву." data-how="Здесь __global__ отмечает функцию, которую запускаем из main на CPU, а выполняем на GPU. Через input читаем пять __half, через output пишем четыре float." data-why="Один вход передаём для всех четырёх вариантов: два направления и два накопителя."><span class="line-no" aria-hidden="true">4</span><span class="src">__global__ void sum_both_directions(const __half* input, float* output) {</span></span>
+<span class="source-line" id="line-5" data-what="Выполняем два последовательных прохода." data-how="direction = 0 означает слева направо, direction = 1 — справа налево; оба прохода выполняет один поток." data-why="Отделяем влияние порядка сложения от влияния параллельного исполнения."><span class="line-no" aria-hidden="true">5</span><span class="src">    for (int direction = 0; direction &lt; 2; ++direction) {</span></span>
+<span class="source-line" id="line-6" data-what="Обнуляем накопитель FP16 перед проходом." data-how="__float2half(0.0f) создаёт точно представимый ноль типа __half; sum16 хранит результат каждого __hadd." data-why="Каждое направление начинает с нуля, а не продолжает предыдущую сумму."><span class="line-no" aria-hidden="true">6</span><span class="src">        __half sum16 = __float2half(0.0f);</span></span>
+<span class="source-line" id="line-7" data-what="Обнуляем отдельный накопитель FP32." data-how="sum32 имеет тип float и остаётся в нём до записи результата." data-why="Сравниваем две точности накопления при одинаковых входных отсчётах."><span class="line-no" aria-hidden="true">7</span><span class="src">        float sum32 = 0.0f;</span></span>
+<span class="source-line" id="line-8" data-what="Берём все пять отсчётов по одному." data-how="i меняется от 0 до 4; направление определяет не этот счётчик, а вычисленный ниже index." data-why="Каждый проход читает каждый элемент ровно один раз."><span class="line-no" aria-hidden="true">8</span><span class="src">        for (int i = 0; i &lt; 5; ++i) {</span></span>
+<span class="source-line key" id="line-9" data-what="Выбираем индекс для нужного направления." data-how="При direction = 0 index равен i: 0, 1, 2, 3, 4. Иначе index равен 4 − i: 4, 3, 2, 1, 0." data-why="Порядок меняется простым индексом без второго входа и перестановки данных."><span class="line-no" aria-hidden="true">9</span><span class="src">            const int index = direction == 0 ? i : 4 - i;</span></span>
+<span class="source-line key" id="line-10" data-what="Прибавляем отсчёт непосредственно в FP16." data-how="__hadd получает sum16 и input[index], округляет сумму к ближайшему (при равных расстояниях — к чётному) и возвращает __half." data-why="Сохраняем округлённый результат на каждом шаге: после 2048 + 1 снова остаётся 2048, и следующую единицу прибавляем к тому же числу."><span class="line-no" aria-hidden="true">10</span><span class="src">            sum16 = __hadd(sum16, input[index]);</span></span>
+<span class="source-line key" id="line-11" data-what="Прибавляем тот же отсчёт в FP32." data-how="__half2float точно переводит input[index] во float до сложения. Сумма остаётся во float." data-why="На этом входе float сохраняет единицы рядом с 2048, поэтому оба порядка дают 2052."><span class="line-no" aria-hidden="true">11</span><span class="src">            sum32 += __half2float(input[index]);</span></span>
+<span class="source-line" id="line-12"><span class="line-no" aria-hidden="true">12</span><span class="src">        }</span></span>
+<span class="source-line key" id="line-13" data-what="Записываем результат накопления в FP16." data-how="Пишем в output[2 * direction]: в ячейку 0 для прямого прохода, в ячейку 2 для обратного. __half2float переводит готовую сумму во float." data-why="Меняем тип хранения результата, а не точность уже выполненных сложений: потерянные единицы не возвращаются."><span class="line-no" aria-hidden="true">13</span><span class="src">        output[2 * direction] = __half2float(sum16);</span></span>
+<span class="source-line" id="line-14" data-what="Сохраняем соседний результат FP32." data-how="output[1] хранит float-сумму слева направо, output[3] — справа налево." data-why="У каждого направления рядом лежат результаты двух накопителей."><span class="line-no" aria-hidden="true">14</span><span class="src">        output[2 * direction + 1] = sum32;</span></span>
+<span class="source-line" id="line-15"><span class="line-no" aria-hidden="true">15</span><span class="src">    }</span></span>
+<span class="source-line" id="line-16"><span class="line-no" aria-hidden="true">16</span><span class="src">}</span></span>
+<span class="source-line" id="line-17"><span class="line-no" aria-hidden="true">17</span><span class="src"></span></span>
+<span class="source-line" id="line-18"><span class="line-no" aria-hidden="true">18</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-19"><span class="line-no" aria-hidden="true">19</span><span class="src comment">    // Один и тот же FP16-вход для обоих направлений и типов накопителя.</span></span>
+<span class="source-line" id="line-20" data-what="Выделяем вход на CPU в формате FP16." data-how="Массив input содержит пять элементов __half, а не пять float или целых чисел." data-why="Сравнение начинается с одного и того же формата хранения вещественных отсчётов."><span class="line-no" aria-hidden="true">20</span><span class="src">    __half input[5];</span></span>
+<span class="source-line key" id="line-21" data-what="Записываем 2048 и четыре единицы." data-how="При i = 0 выбираем 2048.0f, при i = 1…4 — 1.0f; __float2half преобразует каждый отсчёт один раз при подготовке входа. Эти значения представимы точно." data-why="Входное округление не искажает данные: различие ответов возникает уже во время суммирования."><span class="line-no" aria-hidden="true">21</span><span class="src">    for (int i = 0; i &lt; 5; ++i) input[i] = __float2half(i == 0 ? 2048.0f : 1.0f);</span></span>
+<span class="source-line" id="line-22" data-what="Готовим место для четырёх ответов на CPU." data-how="output[0…3] изначально равны нулю; позже download перезапишет их результатами GPU." data-why="Это приёмник копии, а не накопитель: ядро пишет в отдельный буфер d_output."><span class="line-no" aria-hidden="true">22</span><span class="src">    float output[4] = {};</span></span>
+<span class="source-line" id="line-23" data-what="Выделяем на GPU место для пяти отсчётов FP16." data-how="В DeviceBuffer&lt;__half&gt;(5) число 5 задано в элементах: cudaMalloc получает 5 * sizeof(__half) байтов." data-why="Буфер хранит общий вход для обоих проходов и при обычном выходе из main освобождается через cudaFree."><span class="line-no" aria-hidden="true">23</span><span class="src">    DeviceBuffer&lt;__half&gt; d_input(5);</span></span>
+<span class="source-line" id="line-24" data-what="Выделяем на GPU место для четырёх ответов." data-how="Четыре ячейки float занимают 4 * sizeof(float) байтов. DeviceBuffer не задаёт их начальные значения." data-why="Ядро само запишет обе пары сумм, поэтому обнулять этот буфер не нужно."><span class="line-no" aria-hidden="true">24</span><span class="src">    DeviceBuffer&lt;float&gt; d_output(4);</span></span>
+<span class="source-line" id="line-25" data-what="Копируем вход с CPU на GPU один раз." data-how="upload(input) вызывает cudaMemcpy с cudaMemcpyHostToDevice: переносим пять __half из input в d_input без преобразования типа." data-why="Для обратного прохода меняем порядок чтения в ядре, а не копируем второй массив."><span class="line-no" aria-hidden="true">25</span><span class="src">    d_input.upload(input);</span></span>
+<span class="source-line" id="line-26"><span class="line-no" aria-hidden="true">26</span><span class="src"></span></span>
+<span class="source-line key" id="line-27" data-what="Ставим в очередь запуск ядра на GPU." data-how="В &lt;&lt;&lt;1, 1&gt;&gt;&gt; первое число задаёт один блок, второе — один поток в блоке. Передаём адреса двух буферов на GPU." data-why="Один поток выполняет оба прохода по очереди: сравниваем порядок сложения, а не распределение работы между потоками."><span class="line-no" aria-hidden="true">27</span><span class="src">    sum_both_directions&lt;&lt;&lt;1, 1&gt;&gt;&gt;(d_input.data, d_output.data);</span></span>
+<span class="source-line" id="line-28" data-what="Проверяем статус CUDA сразу после запуска." data-how="cudaGetLastError возвращает последний статус CUDA для текущего потока CPU и сбрасывает его в cudaSuccess. При ошибке check печатает её в stderr и завершает программу." data-why="Так замечаем, например, неверную конфигурацию запуска. Вызов не ждёт ядро: успешный статус ещё не означает, что суммы готовы."><span class="line-no" aria-hidden="true">28</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-29"><span class="line-no" aria-hidden="true">29</span><span class="src comment">    // Синхронная копия ждёт ядро и возвращает все четыре суммы.</span></span>
+<span class="source-line" id="line-30" data-what="Забираем все четыре суммы на CPU." data-how="download(output) вызывает синхронный cudaMemcpy с cudaMemcpyDeviceToHost: копируем 4 * sizeof(float) байтов из d_output в output." data-why="Копия идёт после ядра в той же очереди CUDA по умолчанию. После успешного возврата CPU может прочитать все четыре суммы."><span class="line-no" aria-hidden="true">30</span><span class="src">    d_output.download(output);</span></span>
+<span class="source-line" id="line-31"><span class="line-no" aria-hidden="true">31</span><span class="src"></span></span>
+<span class="source-line" id="line-32" data-what="Печатаем подпись перед входными значениями." data-how="В строке формата нет перевода строки: пять отсчётов появятся после двоеточия." data-why="По виду чисел 2048 и 1 не видно, что храним их в формате с плавающей точкой."><span class="line-no" aria-hidden="true">32</span><span class="src">    std::printf(&quot;Вещественные отсчёты (FP16):&quot;);</span></span>
+<span class="source-line" id="line-33" data-what="Печатаем фактический вход." data-how="Читаем input[0…4], расширяем __half до float и выводим без дробной части через %.0f." data-why="Можно сверить ленту на схеме с теми числами, которые были переданы GPU."><span class="line-no" aria-hidden="true">33</span><span class="src">    for (int i = 0; i &lt; 5; ++i) std::printf(&quot; %.0f&quot;, __half2float(input[i]));</span></span>
+<span class="source-line" id="line-34" data-what="Печатаем пояснение, почему 2049 округляется до 2048." data-how="2049 ровно посередине между 2048 и 2050. При равных расстояниях выбираем число с нулём в младшем бите значащей части: это 2048." data-why="Это пояснение к прямому проходу: каждая следующая единица снова прибавляется к 2048."><span class="line-no" aria-hidden="true">34</span><span class="src">    std::puts(&quot;\nШаг FP16 от 2048 вверх равен 2; 2049 округляется к ближайшему чётному: 2048.&quot;);</span></span>
+<span class="source-line" id="line-35" data-what="Готовим подписи для вывода." data-how="Индекс подписи совпадает с direction в ядре: 0 для прямого прохода, 1 для обратного." data-why="По подписи можно сопоставить пару чисел с нужным проходом на схеме."><span class="line-no" aria-hidden="true">35</span><span class="src">    const char* directions[2] = {&quot;Слева направо&quot;, &quot;Справа налево&quot;};</span></span>
+<span class="source-line" id="line-36" data-what="Перебираем два направления для вывода." data-how="Цикл задаёт direction = 0, затем 1 для вызова printf в строках 37–38." data-why="Строки вывода идут в том же порядке, что и проходы в ядре."><span class="line-no" aria-hidden="true">36</span><span class="src">    for (int direction = 0; direction &lt; 2; ++direction)</span></span>
+<span class="source-line" id="line-37" data-what="Печатаем подпись и две вычисленные суммы." data-how="%s выводит подпись из directions, а два %.0f выводят значения со следующей строки без дробной части." data-why="Порядок подписей FP16, FP32 совпадает с порядком ячеек в каждой паре."><span class="line-no" aria-hidden="true">37</span><span class="src">        std::printf(&quot;%s: FP16 = %.0f, FP32 = %.0f\n&quot;, directions[direction],</span></span>
+<span class="source-line" id="line-38" data-what="Выбираем пару ответов из выходного массива." data-how="При direction = 0 читаем output[0] и output[1], иначе output[2] и output[3]." data-why="Порядок вывода соответствует записи результатов в строках 13–14."><span class="line-no" aria-hidden="true">38</span><span class="src">                    output[2 * direction], output[2 * direction + 1]);</span></span>
+<span class="source-line" id="line-39"><span class="line-no" aria-hidden="true">39</span><span class="src"></span></span>
+<span class="source-line" id="line-40"><span class="line-no" aria-hidden="true">40</span><span class="src comment">    // Аналитический эталон: FP16 теряет единицы после 2048, но сохраняет 4 + 2048.</span></span>
+<span class="source-line key" id="line-41" data-what="Задаём четыре ожидаемых ответа для проверки." data-how="В прямом проходе ждём 2048 и 2052, в обратном — дважды 2052. В каждой паре сначала FP16, затем FP32, как и в output." data-why="Это независимый эталон: получаем его из разбора округления, а не из вывода программы."><span class="line-no" aria-hidden="true">41</span><span class="src">    const float expected[4] = {2048.0f, 2052.0f, 2052.0f, 2052.0f};</span></span>
+<span class="source-line" id="line-42" data-what="Начинаем проверку с предположения об успехе." data-how="Флаг ok равен true, пока ни один из четырёх ответов не отличается от эталона." data-why="Единого флага достаточно, чтобы передать итог проверки в report."><span class="line-no" aria-hidden="true">42</span><span class="src">    bool ok = true;</span></span>
+<span class="source-line" id="line-43" data-what="Перебираем ячейки результата и эталона." data-how="Один и тот же i от 0 до 3 используем для обоих массивов." data-why="Проверяем оба накопителя в обоих направлениях, а не только одну сумму."><span class="line-no" aria-hidden="true">43</span><span class="src">    for (int i = 0; i &lt; 4; ++i)</span></span>
+<span class="source-line" id="line-44" data-what="Отмечаем любое несовпадение." data-how="Сравниваем без допуска: на этом входе точные значения для проверки, в том числе округлённая сумма FP16, представимы во float." data-why="Если хотя бы одна ячейка отличается, ok становится false и следующие сравнения уже не меняют его обратно."><span class="line-no" aria-hidden="true">44</span><span class="src">        if (output[i] != expected[i]) ok = false;</span></span>
+<span class="source-line" id="line-45" data-what="Возвращаем итог проверки из main." data-how="report(ok) печатает PASS или FAIL и возвращает EXIT_SUCCESS или EXIT_FAILURE соответственно." data-why="Успех подтверждается сравнением вычисленных значений, а не только отсутствием ошибок CUDA."><span class="line-no" aria-hidden="true">45</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-46"><span class="line-no" aria-hidden="true">46</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь четыре суммы</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Вещественные отсчёты (FP16): 2048 1 1 1 1
+Шаг FP16 от 2048 вверх равен 2; 2049 округляется к ближайшему чётному: 2048.
+Слева направо: FP16 = 2048, FP32 = 2052
+Справа налево: FP16 = 2052, FP32 = 2052
+PASS</code></pre>
+<p class="l04-result">Сверь четыре суммы со схемой и проверь, что последняя строка — PASS. Для других входов порядок сложения может менять и сумму в FP32.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF__ARITHMETIC.html" target="_blank" rel="noopener">Арифметика FP16: __hadd и округление к ближайшему чётному</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH____HALF__MISC.html" target="_blank" rel="noopener">Преобразования FP16 ↔ FP32: __half2float и __float2half</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

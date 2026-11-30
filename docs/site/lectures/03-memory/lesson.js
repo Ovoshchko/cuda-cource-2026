@@ -18,14 +18,23 @@
       return;
     }
     tip.hidden = false;
+    tip.style.maxHeight = '';
     const {width, height} = tip.getBoundingClientRect();
     const gap = 10;
     const canFitLeft = row.left >= width + 2 * gap;
     const left = canFitLeft ? row.left - width - gap : row.left + gap;
-    const top = canFitLeft ? row.top : row.top >= height + 2 * gap ?
-      row.top - height - gap : row.bottom + gap;
+    let top = row.top;
+    if (!canFitLeft) {
+      const above = row.top - 2 * gap;
+      const below = innerHeight - row.bottom - 2 * gap;
+      const placeAbove = above >= height || (below < height && above > below);
+      const limit = Math.max(1, placeAbove ? above : below);
+      tip.style.maxHeight = `${limit}px`;
+      top = placeAbove ? row.top - Math.min(height, limit) - gap : row.bottom + gap;
+    }
+    const tipHeight = tip.getBoundingClientRect().height;
     tip.style.left = `${Math.max(gap, Math.min(left, innerWidth - width - gap))}px`;
-    tip.style.top = `${Math.max(gap, Math.min(top, innerHeight - height - gap))}px`;
+    tip.style.top = `${Math.max(gap, Math.min(top, innerHeight - tipHeight - gap))}px`;
   }
 
   function hideTip() {
@@ -139,7 +148,7 @@
         await navigator.clipboard.writeText(source);
         button.textContent = status.textContent = 'Код скопирован';
       } catch {
-        button.textContent = status.textContent = 'Не получилось скопировать. Скачай .cu';
+        button.textContent = status.textContent = button.dataset.copyFallback || 'Не получилось скопировать. Скачай .cu';
       }
     });
   }

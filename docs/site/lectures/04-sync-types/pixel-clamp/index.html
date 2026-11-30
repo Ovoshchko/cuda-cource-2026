@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Осветляем кадр с ограничением яркости · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Осветляем кадр с ограничением яркости</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Осветляем кадр с ограничением яркости</h1><p class="lead">Прибавляем 50 к яркости серого кадра. От способа записи в байт зависит, останутся ли светлые участки светлыми.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Один пиксель, одна сумма — два выхода</h2>
+<div class="flow-figure"><style>
+  @media (min-width: 821px) {
+    .pixel-clamp-flow { grid-template-columns: minmax(0, 1.15fr) repeat(2, minmax(0, .9fr)) minmax(0, 2.65fr); }
+  }
+  .pixel-clamp-flow { --pixel-photo-width: 12rem; }
+  .pixel-clamp-flow svg { display: block; inline-size: min(100%, var(--pixel-photo-width)); block-size: auto; border-radius: 5px; }
+  .pixel-clamp-flow code { font-size: .88rem; }
+  .pixel-clamp-flow .l04-stage-label code { font-size: inherit; }
+  .pixel-clamp-flow .pixel-value { font-size: 1.2rem; line-height: 1.2; }
+  .pixel-clamp-flow .pixel-paths {
+    --pixel-column-gap: clamp(12px, 2vw, 24px);
+    max-inline-size: calc(2 * var(--pixel-photo-width) + var(--pixel-column-gap));
+    gap: 6px var(--pixel-column-gap);
+  }
+  /* Both branches share tracks for the heading, formula, value, photo and caption. */
+  .pixel-clamp-flow .pixel-branch { display: grid; grid-row: span 5; grid-template-rows: subgrid; align-items: start; }
+  .pixel-clamp-flow .pixel-branch > h3 { font-size: .9rem; }
+  .pixel-clamp-flow .pixel-branch > figure { display: grid; grid-row: span 2; grid-template-rows: subgrid; margin: 0; }
+  .pixel-clamp-flow .l04-caption { margin: 0; font-size: .82rem; }
+  .pixel-clamp-flow .l04-caption code { font-size: inherit; }
+</style>
+<ol class="l04-flow pixel-clamp-flow" role="list">
+  <li class="l04-stage">
+    <span class="l04-stage-label">Исходный кадр</span>
+    <div><strong class="l04-cell pixel-value" data-focus>250</strong> (50,&nbsp;94)</div>
+    <svg viewBox="0 0 241 147" role="img" aria-labelledby="pixel-input-title" aria-describedby="pixel-input-desc">
+      <title id="pixel-input-title">Шрек до осветления</title>
+      <desc id="pixel-input-desc">Кольцо отмечает пиксель (50, 94) с яркостью 250.</desc>
+      <image href="media/shrek-gray.png" width="241" height="147" />
+      <circle cx="50.5" cy="94.5" r="7" fill="none" stroke="white" stroke-width="3" vector-effect="non-scaling-stroke" />
+      <circle cx="50.5" cy="94.5" r="7" fill="none" stroke="black" stroke-width="1" vector-effect="non-scaling-stroke" />
+    </svg>
+  </li>
+  <li class="l04-stage">
+    <span class="l04-stage-label">Сложение в <code>int</code></span>
+    <div><code>250 + 50 =</code> <strong class="l04-cell pixel-value">300</strong></div>
+  </li>
+  <li class="l04-stage" data-kind="wait">
+    <span class="l04-stage-label">Запись в байт</span>
+    <div><code>uint8_t</code> <strong class="l04-cell">0…255</strong></div>
+  </li>
+  <li class="l04-stage" data-kind="out">
+    <span class="l04-stage-label">Два способа записи</span>
+    <div class="l04-pair l04-compact pixel-paths">
+      <section class="pixel-branch" aria-labelledby="pixel-wrap-path">
+        <h3 id="pixel-wrap-path">Сразу в байт</h3>
+        <code>300 % 256</code>
+        <div><code>=</code> <strong class="l04-cell pixel-value" data-focus>44</strong> <span class="l04-wire" aria-hidden="true">↓</span></div>
+        <figure>
+          <svg viewBox="0 0 241 147" role="img" aria-labelledby="pixel-wrap-title" aria-describedby="pixel-wrap-desc">
+            <title id="pixel-wrap-title">Кадр GPU без ограничения яркости</title>
+            <desc id="pixel-wrap-desc">Пиксель (50, 94) под кольцом потемнел до 44.</desc>
+            <image href="media/out-wrap.png" width="241" height="147" />
+            <circle cx="50.5" cy="94.5" r="7" fill="none" stroke="white" stroke-width="3" vector-effect="non-scaling-stroke" />
+            <circle cx="50.5" cy="94.5" r="7" fill="none" stroke="black" stroke-width="1" vector-effect="non-scaling-stroke" />
+          </svg>
+          <figcaption class="l04-caption"><code>wrap</code>: темнее</figcaption>
+        </figure>
+      </section>
+      <section class="pixel-branch" aria-labelledby="pixel-clamp-path">
+        <h3 id="pixel-clamp-path">Ограничение</h3>
+        <code>min(300,255)</code>
+        <div><code>=</code> <strong class="l04-cell pixel-value" data-focus>255</strong> <span class="l04-wire" aria-hidden="true">↓</span></div>
+        <figure>
+          <svg viewBox="0 0 241 147" role="img" aria-labelledby="pixel-clamp-title" aria-describedby="pixel-clamp-desc">
+            <title id="pixel-clamp-title">Кадр GPU с ограничением яркости</title>
+            <desc id="pixel-clamp-desc">Пиксель (50, 94) под кольцом стал белым: 255.</desc>
+            <image href="media/out-clamp.png" width="241" height="147" />
+            <circle cx="50.5" cy="94.5" r="7" fill="none" stroke="white" stroke-width="3" vector-effect="non-scaling-stroke" />
+            <circle cx="50.5" cy="94.5" r="7" fill="none" stroke="black" stroke-width="1" vector-effect="non-scaling-stroke" />
+          </svg>
+          <figcaption class="l04-caption"><code>clamp</code>: светлее</figcaption>
+        </figure>
+      </section>
+    </div>
+  </li>
+</ol>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Сравни сужение типа и ограничение перед ним</h2>
+<div class="actions"><a href="pixel-clamp.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается. upload(ptr) переносит n элементов с CPU в буфер GPU. download(ptr) переносит n элементов из буфера GPU по адресу ptr на CPU. После возврата данные можно читать.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div><div><dt><code>GrayImage, read_pgm(path), write_pgm(path, image)</code></dt><dd>Кадр на CPU: width — число столбцов, height — число строк. pixels — плоский массив байтов. Для пикселя (x, y) пропускаем y полных строк и ещё x байтов: y * width + x. read_pgm возвращает такой кадр из файла PGM P5. write_pgm записывает размеры и байты кадра в PGM P5.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>brighten(pixels, wrap, clamp, count)</code></dt><dd>Ядро этого примера. Получает указатели на входной и два выходных массива GPU; count — число пикселей в каждом. Результаты пишет в wrap и clamp, значения не возвращает.</dd></div><div><dt><code>input, wrap, clamp в main</code></dt><dd>Три кадра GrayImage на CPU: исходник из shrek.pgm и два приёмника такого же размера. У ядра wrap и clamp — указатели на соответствующие выходные буферы GPU.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>__global__ и &lt;&lt;&lt;…&gt;&gt;&gt;</code></dt><dd>__global__ помечает функцию как ядро, которое выполняется на GPU. Здесь запускаем его с CPU; в &lt;&lt;&lt;…&gt;&gt;&gt; задаём число блоков и число потоков в блоке.</dd></div><div><dt><code>blockIdx.x, blockDim.x, threadIdx.x</code></dt><dd>В одномерном запуске это номер блока, число потоков в блоке и номер потока внутри блока. Номера начинаются с нуля.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-7">Строка 7</a>: Начни с общей суммы: найди тип, в котором 250 + 50 ещё помещается.</p><p><a href="#line-9">Строка 9</a>: Сверь первую ветку со схемой: почему из 300 получается 44?</p><p><a href="#line-10">Строка 10</a>: Во второй ветке найди, где мы ограничиваем яркость, и сравни порядок действий со строкой 9.</p><p><a href="#line-23">Строка 23</a>: Найди округление числа блоков вверх. Сверь со строкой 6: что делают потоки, которым не достался пиксель?</p><p><a href="#line-26">Строка 26</a>: Найди первую строку, после которой CPU может читать кадр с GPU. Сравни копию с проверкой статуса запуска выше.</p><p><a href="#line-32">Строка 32</a>: Отдельно от точки на схеме сверяем весь кадр. Найди два сравнения и посмотри, как одно несовпадение влияет на итог.</p><p><a href="#line-38">Строка 38</a>: Сверь точку на схеме: индекс 22 704 находим по яркости 250 в строке 18. При ширине 241 остаток в строке 39 даёт x = 50, целое частное — y = 94.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1"><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2"><span class="line-no" aria-hidden="true">2</span><span class="src"></span></span>
+<span class="source-line" id="line-3" data-what="Объявляем ядро, которое записывает два варианта осветления." data-how="pixels указывает на входные байты только для чтения, wrap — на первый выход. На следующей строке объявляем второй выход clamp и число пикселей count." data-why="Сравниваем только способ записи: вход и прибавка у двух вариантов одинаковы."><span class="line-no" aria-hidden="true">3</span><span class="src">__global__ void brighten(const std::uint8_t* pixels, std::uint8_t* wrap,</span></span>
+<span class="source-line" id="line-4"><span class="line-no" aria-hidden="true">4</span><span class="src">                         std::uint8_t* clamp, int count) {</span></span>
+<span class="source-line" id="line-5" data-what="Вычисляем линейный индекс пикселя, за который отвечает поток." data-how="blockIdx.x * blockDim.x даёт первый индекс блока. Прибавляем threadIdx.x — номер потока внутри блока." data-why="У потоков разные индексы. Каждый поток в пределах кадра читает один байт и пишет на ту же позицию в двух отдельных массивах: общей ячейки для записи нет."><span class="line-no" aria-hidden="true">5</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line" id="line-6" data-what="Отсекаем потоки, которым не достался пиксель." data-how="В этом кадре 35 427 пикселей, а в 139 блоках — 35 584 потока. При i &gt;= count поток сразу выходит." data-why="Последние 157 потоков не обращаются за пределы массивов."><span class="line-no" aria-hidden="true">6</span><span class="src">    if (i &gt;= count) return;</span></span>
+<span class="source-line key" id="line-7" data-what="Прибавляем 50, пока результат ещё не ограничен одним байтом." data-how="Переводим pixels[i] в int и складываем; например, 250 превращается в 300 без потери." data-why="Разница между выходами появится не при сложении, а при записи результата."><span class="line-no" aria-hidden="true">7</span><span class="src">    const int value = int(pixels[i]) + 50;</span></span>
+<span class="source-line" id="line-8"><span class="line-no" aria-hidden="true">8</span><span class="src comment">    // Сужение unsigned даёт остаток по модулю 256, а не насыщение.</span></span>
+<span class="source-line key" id="line-9" data-what="Записываем сумму в uint8_t без ограничения яркости." data-how="Для unsigned-преобразования результат берётся по модулю 256: value = 300 превращается в 44 и попадает в wrap[i]." data-why="Это намеренно неверный способ осветления: светлые пиксели начиная с 206 переходят через 255 и становятся тёмными."><span class="line-no" aria-hidden="true">9</span><span class="src">    wrap[i] = static_cast&lt;std::uint8_t&gt;(value);</span></span>
+<span class="source-line key" id="line-10" data-what="Ограничиваем яркость сверху перед записью в байт." data-how="Если value больше 255, выбираем 255; иначе сохраняем value. Только затем приводим выбранное число к uint8_t и пишем в clamp[i]." data-why="Так 300 становится белым 255, а не тёмным 44. Нижнее ограничение здесь не нужно: вход неотрицателен, а мы прибавляем 50."><span class="line-no" aria-hidden="true">10</span><span class="src">    clamp[i] = static_cast&lt;std::uint8_t&gt;(value &gt; 255 ? 255 : value);</span></span>
+<span class="source-line" id="line-11"><span class="line-no" aria-hidden="true">11</span><span class="src">}</span></span>
+<span class="source-line" id="line-12"><span class="line-no" aria-hidden="true">12</span><span class="src"></span></span>
+<span class="source-line" id="line-13"><span class="line-no" aria-hidden="true">13</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-14" data-what="Читаем исходный серый кадр." data-how="Передаём read_pgm путь shrek.pgm. Помощник возвращает GrayImage: ширину, высоту и по одному байту на пиксель." data-why="250 — максимум в этом файле, а не предел формата: заголовок PGM здесь задаёт шкалу до 255."><span class="line-no" aria-hidden="true">14</span><span class="src">    const auto input = read_pgm(&quot;shrek.pgm&quot;);</span></span>
+<span class="source-line" id="line-15" data-what="Узнаём, сколько пикселей надо обработать." data-how="input.pixels.size() даёт width * height. Перевод int безопасен здесь: read_pgm отклоняет кадр, если число пикселей больше INT_MAX." data-why="По count выделяем память, рассчитываем число блоков и проверяем границы."><span class="line-no" aria-hidden="true">15</span><span class="src">    const int count = int(input.pixels.size());</span></span>
+<span class="source-line" id="line-16" data-what="Готовим два изображения-приёмника на стороне CPU." data-how="Копируем input в wrap и clamp вместе с размерами и местом под пиксели. После ядра download перезапишет их массивы результатами GPU." data-why="Мы сохраняем геометрию кадра и не меняем исходник, с которым затем сравним оба результата."><span class="line-no" aria-hidden="true">16</span><span class="src">    auto wrap = input, clamp = input;</span></span>
+<span class="source-line" id="line-17"><span class="line-no" aria-hidden="true">17</span><span class="src">    int first = 0;</span></span>
+<span class="source-line" id="line-18" data-what="Ищем первый пиксель с исходной яркостью 250." data-how="Перебираем вход с нулевого индекса. Сначала проверяем first &lt; count, и только потом читаем input.pixels[first]." data-why="Получаем индекс точки со схемы из самого файла, а не подставляем готовое число."><span class="line-no" aria-hidden="true">18</span><span class="src">    while (first &lt; count &amp;&amp; input.pixels[first] != 250) ++first;</span></span>
+<span class="source-line" id="line-19" data-what="Останавливаемся, если яркость 250 не встретилась." data-how="При first == count вызываем image_error: он печатает путь и причину в stderr, затем завершает программу с ошибкой." data-why="Не читаем input.pixels[count] за концом массива и не подставляем выдуманную точку."><span class="line-no" aria-hidden="true">19</span><span class="src">    if (first == count) image_error(&quot;shrek.pgm&quot;, &quot;нет пикселя с яркостью 250&quot;);</span></span>
+<span class="source-line" id="line-20"><span class="line-no" aria-hidden="true">20</span><span class="src"></span></span>
+<span class="source-line" id="line-21" data-what="Выделяем на GPU вход и два отдельных выхода." data-how="DeviceBuffer получает число элементов и передаёт cudaMalloc размер в байтах: count * sizeof(std::uint8_t) = count. При обычном выходе из main деструкторы освободят буферы через cudaFree." data-why="Оба варианта читают один вход, но записываются в разные массивы."><span class="line-no" aria-hidden="true">21</span><span class="src">    DeviceBuffer&lt;std::uint8_t&gt; d_input(count), d_wrap(count), d_clamp(count);</span></span>
+<span class="source-line" id="line-22" data-what="Копируем яркости из памяти CPU в память GPU." data-how="d_input.upload вызывает cudaMemcpy с cudaMemcpyHostToDevice: копируем count байтов из input.pixels.data() в d_input.data." data-why="Копия и ядро идут в одной очереди CUDA по умолчанию: ядро прочитает вход только после копирования."><span class="line-no" aria-hidden="true">22</span><span class="src">    d_input.upload(input.pixels.data());</span></span>
+<span class="source-line key" id="line-23" data-what="Запускаем вычисление двух выходов за один проход." data-how="В блоке 256 потоков, (count + 255) / 256 округляет число блоков вверх. Поля .data — указатели на три массива GPU." data-why="Каждый действительный индекс получает оба результата, а лишние потоки отсекает i &gt;= count."><span class="line-no" aria-hidden="true">23</span><span class="src">    brighten&lt;&lt;&lt;(count + 255) / 256, 256&gt;&gt;&gt;(d_input.data, d_wrap.data, d_clamp.data, count);</span></span>
+<span class="source-line" id="line-24" data-what="Сразу после запуска проверяем статус CUDA." data-how="cudaGetLastError() возвращает сохранённый код ошибки CUDA для текущего потока CPU и сбрасывает его в cudaSuccess. При ошибке check печатает сообщение и завершает программу." data-why="Так замечаем, например, ошибку конфигурации запуска. Успешный статус не означает, что ядро уже завершилось или отработало без ошибок."><span class="line-no" aria-hidden="true">24</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-25"><span class="line-no" aria-hidden="true">25</span><span class="src comment">    // Синхронные копии ждут ядро; проверяем именно результат GPU.</span></span>
+<span class="source-line key" id="line-26" data-what="Копируем выход wrap с GPU на CPU." data-how="download вызывает cudaMemcpy с cudaMemcpyDeviceToHost: переносим count байтов из d_wrap.data в wrap.pixels.data(). Следующая строка так же копирует clamp." data-why="Копии идут в очереди после ядра и возвращают управление после переноса. CPU начинает сверку, когда оба массива заполнены."><span class="line-no" aria-hidden="true">26</span><span class="src">    d_wrap.download(wrap.pixels.data());</span></span>
+<span class="source-line" id="line-27"><span class="line-no" aria-hidden="true">27</span><span class="src">    d_clamp.download(clamp.pixels.data());</span></span>
+<span class="source-line" id="line-28"><span class="line-no" aria-hidden="true">28</span><span class="src"></span></span>
+<span class="source-line" id="line-29"><span class="line-no" aria-hidden="true">29</span><span class="src">    bool ok = true;</span></span>
+<span class="source-line" id="line-30" data-what="Начинаем полную CPU-проверку кадра." data-how="Перебираем все позиции от 0 до count − 1. В каждой заново прибавляем 50 к исходной яркости на следующей строке." data-why="Цикл не прерывается при несовпадении: доходим до конца кадра."><span class="line-no" aria-hidden="true">30</span><span class="src">    for (int i = 0; i &lt; count; ++i) {</span></span>
+<span class="source-line" id="line-31"><span class="line-no" aria-hidden="true">31</span><span class="src">        const int value = int(input.pixels[i]) + 50;</span></span>
+<span class="source-line key" id="line-32" data-what="Сверяем выход wrap с CPU-эталоном и обновляем общий итог ok." data-how="Для wrap эталон — value % 256, без приведения к байту. Только если wrap совпал, &amp;&amp; переходит к сравнению clamp с ограниченной суммой на следующей строке." data-why="Из-за &amp;= флаг остаётся ложным после первого несовпадения. Для PASS оба сравнения должны пройти на каждом пикселе."><span class="line-no" aria-hidden="true">32</span><span class="src">        ok &amp;= wrap.pixels[i] == value % 256 &amp;&amp;</span></span>
+<span class="source-line" id="line-33"><span class="line-no" aria-hidden="true">33</span><span class="src">              clamp.pixels[i] == (value &gt; 255 ? 255 : value);</span></span>
+<span class="source-line" id="line-34"><span class="line-no" aria-hidden="true">34</span><span class="src">    }</span></span>
+<span class="source-line" id="line-35" data-what="Сохраняем результат wrap в out-wrap.pgm." data-how="write_pgm пишет заголовок P5 с размерами кадра и максимумом 255, затем — байты пикселей подряд. Следующий вызов так же сохраняет clamp." data-why="Записываем фактические выходы GPU даже при несовпадении: можно рассмотреть кадры, а итог сверки покажет report."><span class="line-no" aria-hidden="true">35</span><span class="src">    write_pgm(&quot;out-wrap.pgm&quot;, wrap);</span></span>
+<span class="source-line" id="line-36"><span class="line-no" aria-hidden="true">36</span><span class="src">    write_pgm(&quot;out-clamp.pgm&quot;, clamp);</span></span>
+<span class="source-line" id="line-37"><span class="line-no" aria-hidden="true">37</span><span class="src"></span></span>
+<span class="source-line key" id="line-38" data-what="Печатаем индекс и координаты первого пикселя с яркостью 250." data-how="В следующей строке делим first на ширину: частное даёт y (номер строки), остаток — x (номер столбца). При ширине 241 индекс 22 704 даёт (50, 94); отсчёт от нуля." data-why="По координатам можно найти ту же точку в обоих сохранённых выходах."><span class="line-no" aria-hidden="true">38</span><span class="src">    std::printf(&quot;Первый пиксель 250: индекс %d, (x, y) = (%d, %d)\n&quot;,</span></span>
+<span class="source-line" id="line-39"><span class="line-no" aria-hidden="true">39</span><span class="src">                first, first % input.width, first / input.width);</span></span>
+<span class="source-line" id="line-40" data-what="Берём исходную яркость найденной точки и считаем сумму до сужения." data-how="before читаем из input.pixels[first], added = before + 50. Две следующие строки печатают эти числа и фактические байты wrap и clamp после download." data-why="Цепочки 250 → 300 → 44 и 250 → 300 → 255 показывают, на каком шаге расходятся способы сохранения. Выходные значения не подставлены константами."><span class="line-no" aria-hidden="true">40</span><span class="src">    const int before = input.pixels[first], added = before + 50;</span></span>
+<span class="source-line" id="line-41"><span class="line-no" aria-hidden="true">41</span><span class="src">    std::printf(&quot;Без ограничения: %d -&gt; %d -&gt; %d\n&quot;, before, added, int(wrap.pixels[first]));</span></span>
+<span class="source-line" id="line-42"><span class="line-no" aria-hidden="true">42</span><span class="src">    std::printf(&quot;С ограничением: %d -&gt; %d -&gt; %d\n&quot;, before, added, int(clamp.pixels[first]));</span></span>
+<span class="source-line" id="line-43"><span class="line-no" aria-hidden="true">43</span><span class="src">    std::printf(&quot;Полная CPU-проверка: %d пикселей, оба выхода\n&quot;, count);</span></span>
+<span class="source-line" id="line-44" data-what="Печатаем итог сравнения двух кадров." data-how="report(ok) выводит PASS и возвращает 0, если совпал каждый байт обоих выходов. Иначе печатает FAIL и возвращает ненулевой код." data-why="Даже одно несовпадение заметно при автоматическом запуске."><span class="line-no" aria-hidden="true">44</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-45"><span class="line-no" aria-hidden="true">45</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь пиксель и оба кадра целиком</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Первый пиксель 250: индекс 22704, (x, y) = (50, 94)
+Без ограничения: 250 -&gt; 300 -&gt; 44
+С ограничением: 250 -&gt; 300 -&gt; 255
+Полная CPU-проверка: 35427 пикселей, оба выхода
+PASS</code></pre>
+<p class="l04-result">PASS означает, что оба выхода GPU совпали с CPU-эталоном для всех 35 427 пикселей. Программа сохраняет выходы в out-wrap.pgm и out-clamp.pgm; на схеме показаны их PNG-копии.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#verification" target="_blank" rel="noopener">NVIDIA: проверка результатов CUDA и сравнение с CPU-эталоном</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

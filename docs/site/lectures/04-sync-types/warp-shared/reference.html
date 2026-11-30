@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CPU-эталон: Обозначаем границы через shared memory · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">CPU-эталон: Обозначаем границы через shared memory</span></li></ol></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04 / CPU-проверка</p>
+<h1>CPU-эталон: Обозначаем границы через shared memory</h1>
+<p class="lead">Это <code>reference.hpp</code> из ZIP. Здесь считаем ожидаемый результат на CPU, а CUDA-код остаётся в <a href="index.html#code" target="_blank" rel="noopener">основном листинге</a>.</p></header>
+<section class="l04-support-source" aria-label="Исходник reference.hpp">
+<pre><code>#pragma once
+
+#include &quot;support.cuh&quot;
+
+inline bool check_boundary(const GrayImage&amp; input, const GrayImage&amp; output, const char* label) {
+    int cpu_count = 0, gpu_count = 0, mismatches = 0;
+    // CPU независимо проверяет каждый пиксель; за краями строки считаем фон.
+    for (int y = 0; y &lt; input.height; ++y) {
+        for (int x = 0; x &lt; input.width; ++x) {
+            const int i = y * input.width + x;
+            const bool center = input.pixels[i] != 0;
+            const bool left = x &gt; 0 &amp;&amp; input.pixels[i - 1] != 0;
+            const bool right = x + 1 &lt; input.width &amp;&amp; input.pixels[i + 1] != 0;
+            const int expected = center &amp;&amp; (!left || !right) ? 255 : 0;
+            cpu_count += expected != 0;
+            gpu_count += output.pixels[i] != 0;
+            mismatches += output.pixels[i] != expected;
+        }
+    }
+    std::printf(&quot;%s: CPU = %d, GPU = %d выделенных пикселей, несовпадений = %d\n&quot;,
+                label, cpu_count, gpu_count, mismatches);
+    return mismatches == 0;
+}
+</code></pre></section>
+<nav class="lesson-nav"><a href="index.html#code" target="_blank" rel="noopener">← Вернуться к листингу</a></nav>
+</main>
+</body>
+</html>

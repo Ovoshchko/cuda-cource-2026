@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Получаем маску из кадра · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Получаем маску из кадра</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Получаем маску из кадра</h1><p class="lead">На кадре с Ливси проследи две границы: когда очередь копирования может забрать маску с GPU и когда CPU может прочитать скачанные байты.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">От загрузки кадра на GPU до сверки на CPU</h2>
+<div class="flow-figure"><style>
+  .livesey-pipeline { --lane-pad: 12px; --entry: 3rem; --exit: 25%; }
+  .livesey-pipeline > .l04-route { padding-block: var(--lane-pad); }
+  .livesey-pipeline .l04-flow { align-items: stretch; }
+  .livesey-compute-flow { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .livesey-compute-flow > .l04-stage + .l04-stage::before {
+    content: '↓' / ''; top: auto; bottom: calc(100% + 1px); left: 12px; right: auto;
+    transform: none; line-height: 21px;
+  }
+  .livesey-stage-title { display: block; font-size: 1.08rem; line-height: 1.35; }
+  .livesey-frames, .livesey-mask-flow { display: grid; gap: 10px; align-items: start; }
+  .livesey-frames figure, .livesey-mask-flow figure { min-width: 0; margin: 0; width: min(100%, 280px); }
+  .livesey-pipeline img { display: block; width: 100%; border-radius: 5px; }
+  .livesey-pipeline figcaption { margin: 6px 0 0; font-size: .94rem; line-height: 1.4; }
+  .livesey-stage-title a { color: inherit; }
+  .livesey-passes a { display: inline-block; }
+  .livesey-arrow { display: block; font-size: 1.25rem; line-height: 1; }
+  .livesey-arrow::before { content: '↓' / ''; }
+  .livesey-mask-flow .l04-histogram { display: flex; flex-direction: column; margin: 0; font-size: .9rem; line-height: 1.45; }
+  .livesey-mask-flow .l04-hist-plot { height: 152px; }
+  /* Keep the plot next to the mask; put the binning explanation below the plot. */
+  .livesey-mask-flow #otsu-hist-title + p { order: 1; margin-top: 8px; }
+  .livesey-mask-flow .l04-histogram > details { order: 2; }
+  .livesey-mask-rule { display: block; font-weight: 400; }
+  .livesey-white-count { display: block; margin-top: 6px; }
+  .livesey-white-count b { font-size: 1.35em; }
+
+  /* Wire from the last stage of one lane to the top edge of the next wait. */
+  .livesey-pipeline > .l04-handoff {
+    position: relative; padding: 8px 12px 8px calc(var(--entry) + 14px);
+  }
+  .livesey-pipeline > .l04-handoff::before {
+    content: ''; position: absolute; inset: calc(0px - var(--lane-pad)) var(--exit) 100% var(--entry);
+    border-right: 2px solid; border-bottom: 2px solid;
+  }
+  .livesey-handoff-arrow {
+    position: absolute; inset: -2px auto calc(0px - var(--lane-pad)) var(--entry); border-left: 2px solid;
+  }
+  .livesey-handoff-arrow::after {
+    content: ''; position: absolute; bottom: 2px; left: -5px; width: 8px; height: 8px;
+    border-right: 2px solid; border-bottom: 2px solid; transform: rotate(45deg);
+  }
+  .livesey-pipeline > .l04-caption { margin-top: 12px; }
+
+  @media (min-width: 680px) {
+    .livesey-pipeline { --frame-width: 250px; }
+    .livesey-frames { grid-template-columns: minmax(0, var(--frame-width)) 1.2rem minmax(0, var(--frame-width)); }
+    .livesey-mask-flow { grid-template-columns: minmax(0, 1fr) 1.2rem minmax(0, var(--frame-width)); }
+    .livesey-arrow { justify-self: center; margin-top: 3rem; }
+    .livesey-mask-flow > .livesey-arrow { margin-top: 4rem; }
+    .livesey-arrow::before { content: '→' / ''; }
+  }
+  @media (max-width: 820px) {
+    .livesey-pipeline { --exit: calc(100% - var(--entry) - 2px); }
+  }
+  @media (min-width: 1170px) {
+    .livesey-compute-flow { grid-auto-flow: column; grid-template-columns: minmax(0, 11fr) minmax(0, 13fr); gap: 30px; }
+    .livesey-compute-flow > .l04-stage + .l04-stage::before {
+      content: '→' / ''; top: 2rem; right: calc(100% + 4px); bottom: auto; left: auto;
+      transform: translateY(-50%);
+    }
+  }
+</style>
+
+<div class="livesey-pipeline">
+  <section class="l04-route" aria-labelledby="livesey-compute">
+    <h3 id="livesey-compute">GPU · очередь <code>compute</code></h3>
+    <ol class="l04-flow livesey-compute-flow" role="list">
+      <li class="l04-stage">
+        <strong class="livesey-stage-title">Вход → Гаусс</strong>
+        <div class="livesey-frames">
+          <figure>
+            <img src="media/livesey-gray.png" width="209" height="121" alt="Исходный серый кадр с Ливси.">
+            <figcaption><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#group__cudart__memory_1ga8703e53d61b7f094ab74cfcde0ee0c63" target="_blank" rel="external noopener" title="NVIDIA: cudaMemcpyAsync()">Исходный кадр · H2D</a></figcaption>
+          </figure>
+          <span class="l04-wire livesey-arrow" aria-hidden="true"></span>
+          <figure>
+            <img src="media/out-gaussian.png" width="209" height="121" alt="Кадр с Ливси после сглаживания на GPU.">
+            <figcaption>После Гаусса</figcaption>
+          </figure>
+        </div>
+        <p class="livesey-passes">1. По строкам → 2. По столбцам</p>
+      </li>
+      <li class="l04-stage" data-kind="out">
+        <strong class="livesey-stage-title">Гистограмма → порог → маска</strong>
+        <div class="livesey-mask-flow">
+          <section class="diagram-panel l04-histogram" aria-labelledby="otsu-hist-title">
+<h3 id="otsu-hist-title">Где Отсу поставил порог</h3>
+<p>Берём яркости <strong>после Гаусса</strong>. Высота столбца — число пикселей в группе из 16 яркостей. Отсу использует все 256 отдельных значений.</p>
+<p class="l04-hist-axis" aria-hidden="true">Шкала по высоте: 0–17000 пикселей</p>
+<div class="l04-hist-plot" aria-hidden="true"><span class="l04-hist-column" title="0–15: 16898 пикселей"><span style="height:99.4000%"></span></span><span class="l04-hist-column" title="16–31: 1107 пикселей"><span style="height:6.5118%"></span></span><span class="l04-hist-column" title="32–47: 679 пикселей"><span style="height:3.9941%"></span></span><span class="l04-hist-column" title="48–63: 611 пикселей"><span style="height:3.5941%"></span></span><span class="l04-hist-column" title="64–79: 562 пикселей"><span style="height:3.3059%"></span></span><span class="l04-hist-column" title="80–95: 561 пикселей"><span style="height:3.3000%"></span></span><span class="l04-hist-column" title="96–111: 485 пикселей"><span style="height:2.8529%"></span></span><span class="l04-hist-column" title="112–127: 483 пикселей"><span style="height:2.8412%"></span></span><span class="l04-hist-column" title="128–143: 556 пикселей"><span style="height:3.2706%"></span></span><span class="l04-hist-column" title="144–159: 716 пикселей"><span style="height:4.2118%"></span></span><span class="l04-hist-column" title="160–175: 1418 пикселей"><span style="height:8.3412%"></span></span><span class="l04-hist-column" title="176–191: 748 пикселей"><span style="height:4.4000%"></span></span><span class="l04-hist-column" title="192–207: 364 пикселей"><span style="height:2.1412%"></span></span><span class="l04-hist-column" title="208–223: 97 пикселей"><span style="height:0.5706%"></span></span><span class="l04-hist-column" title="224–239: 4 пикселей"><span style="height:0.0235%"></span></span><span class="l04-hist-column" title="240–255: 0 пикселей"><span style="height:0.0000%"></span></span><span class="l04-hist-cut" style="left:30.4688%"></span></div>
+<div class="l04-hist-scale" aria-hidden="true"><span>0</span><span>Яркость</span><span>255</span></div>
+<p class="l04-caption">Пунктир стоит между <strong>77</strong> и <strong>78</strong>. В маску попадают значения правее него.</p>
+<details><summary>Число пикселей по группам</summary><table class="l04-lanes"><thead><tr><th scope="col">Яркости</th><th scope="col">Пиксели</th></tr></thead><tbody><tr><th scope="row">0–15</th><td>16898</td></tr><tr><th scope="row">16–31</th><td>1107</td></tr><tr><th scope="row">32–47</th><td>679</td></tr><tr><th scope="row">48–63</th><td>611</td></tr><tr><th scope="row">64–79</th><td>562</td></tr><tr><th scope="row">80–95</th><td>561</td></tr><tr><th scope="row">96–111</th><td>485</td></tr><tr><th scope="row">112–127</th><td>483</td></tr><tr><th scope="row">128–143</th><td>556</td></tr><tr><th scope="row">144–159</th><td>716</td></tr><tr><th scope="row">160–175</th><td>1418</td></tr><tr><th scope="row">176–191</th><td>748</td></tr><tr><th scope="row">192–207</th><td>364</td></tr><tr><th scope="row">208–223</th><td>97</td></tr><tr><th scope="row">224–239</th><td>4</td></tr><tr><th scope="row">240–255</th><td>0</td></tr></tbody></table></details>
+</section>
+          <span class="l04-wire livesey-arrow" aria-hidden="true"></span>
+          <figure>
+            <img src="media/out-mask.png" width="209" height="121" alt="Чёрно-белая маска: выделены глаза, зубы и часть фона.">
+            <figcaption>
+              Маска · <strong class="l04-cell" data-focus>T = 77</strong>
+              <span class="livesey-mask-rule">Яркость &gt; 77 → 255; иначе&nbsp;0</span>
+              <strong class="livesey-white-count"><b>5491</b> белый пиксель</strong>
+            </figcaption>
+          </figure>
+        </div>
+        <p class="l04-caption">Отсу перебирает пороги, при которых обе группы непустые: яркости до порога включительно и выше него. Оценка — квадрат разницы средних яркостей × число пикселей в первой группе × число пикселей во второй. Берём первый порог с максимальной оценкой: для этого кадра это <strong>77</strong>.</p>
+        <p class="l04-caption"><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomicadd" target="_blank" rel="external noopener"><code>atomicAdd</code></a> сохраняет прибавки к счётчику: сначала внутри блока, потом при слиянии гистограмм блоков. <a href="../tensor-fences/index.html#atomic-fence-guide" target="_blank" rel="noopener">Разбор атомарной прибавки</a>.</p>
+      </li>
+    </ol>
+  </section>
+
+  <p class="l04-handoff">
+    <span class="l04-wire livesey-handoff-arrow" aria-hidden="true"></span>
+    <a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1gac9bd8aa1d0473f9b39460701d39a388a" target="_blank" rel="external noopener" title="NVIDIA: cudaEventRecord() — помечаем готовность результата"><code>ready</code></a> · результаты готовы на GPU
+  </p>
+
+  <section class="l04-route" aria-labelledby="livesey-transfer">
+    <ol class="l04-flow" role="list">
+      <li class="l04-stage" data-kind="wait">
+        <h3 id="livesey-transfer">GPU · очередь <code>transfer</code></h3>
+        <span class="l04-stage-label">Ждёт <code>ready</code> перед D2H</span>
+        <a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html#group__cudart__stream_1gad55b210296a2ad78e8f663a4036e7804" target="_blank" rel="external noopener" title="NVIDIA: cudaStreamWaitEvent() — ожидание в очереди"><code>cudaStreamWaitEvent</code></a>
+      </li>
+      <li class="l04-stage">
+        <strong class="livesey-stage-title">Копирование · D2H</strong>
+        <a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#group__cudart__memory_1ga8703e53d61b7f094ab74cfcde0ee0c63" target="_blank" rel="external noopener" title="NVIDIA: cudaMemcpyAsync()"><code>cudaMemcpyAsync</code></a>
+        <p>Кадр после Гаусса, маска, 256 счётчиков и порог → в закреплённую память CPU</p>
+      </li>
+    </ol>
+  </section>
+
+  <p class="l04-handoff">
+    <span class="l04-wire livesey-handoff-arrow" aria-hidden="true"></span>
+    <a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1gac9bd8aa1d0473f9b39460701d39a388a" target="_blank" rel="external noopener" title="NVIDIA: cudaEventRecord() — помечаем готовность результата"><code>downloaded</code></a> · копии завершены
+  </p>
+
+  <section class="l04-route" aria-labelledby="livesey-cpu">
+    <ol class="l04-flow" role="list">
+      <li class="l04-stage" data-kind="wait">
+        <h3 id="livesey-cpu">CPU</h3>
+        <span class="l04-stage-label">Ждёт <code>downloaded</code> перед чтением</span>
+        <a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1ga949aa42b30ae9e622f6ba0787129ff22" target="_blank" rel="external noopener" title="NVIDIA: cudaEventSynchronize() — ожидание на CPU"><code>cudaEventSynchronize</code></a>
+      </li>
+      <li class="l04-stage" data-kind="out">
+        <strong class="livesey-stage-title">Сверка с эталоном CPU</strong>
+        <p>Кадр после Гаусса, маска, все 256 счётчиков и порог.</p>
+      </li>
+    </ol>
+  </section>
+
+  <p class="l04-caption">Стрелки показывают зависимости, а не длительность операций.</p>
+</div>
+
+<details class="l04-detail">
+  <summary>Тест 73×19: неполный последний блок</summary>
+  <p>Тестовый кадр заполняем формулой. Из 256 потоков последнего блока 107 читают пиксели, но оба барьера гистограммы проходят все. CPU и GPU совпали: <strong>T = 128, 1387 пикселей, из них 660 белых</strong>.</p>
+</details>
+
+<p class="l04-caption">Разбери отдельно <a href="../gaussian-rounding/index.html" target="_blank" rel="noopener">округление Гаусса</a>, <a href="../count-bright/index.html" target="_blank" rel="noopener">атомарный счётчик</a> и <a href="../stream-events/index.html" target="_blank" rel="noopener">два ожидания событий</a>.</p>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Полный example.cu: от байтов кадра до проверенной маски</h2>
+<div class="actions"><a href="livesey-filter.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div><div><dt><code>GrayImage, read_pgm(path), write_pgm(path, image)</code></dt><dd>Кадр на CPU: width — число столбцов, height — число строк. pixels — плоский массив байтов. Для пикселя (x, y) пропускаем y полных строк и ещё x байтов: y * width + x. read_pgm возвращает такой кадр из файла PGM P5. write_pgm записывает размеры и байты кадра в PGM P5.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>histogram_shared(image, bins, count)</code></dt><dd>Считаем, сколько из count пикселей сглаженного кадра имеют каждую яркость. У каждого блока своя таблица local; вклады блоков складываем в переданный bins, заранее обнулённый на GPU.</dd></div><div><dt><code>otsu(bins, threshold)</code></dt><dd>По 256 счётчикам bins выбираем порог одним потоком. threshold — адрес одного элемента на GPU, куда пишем порог и откуда его читает make_mask.</dd></div><div><dt><code>run_image(image, save)</code></dt><dd>Передаём кадр на GPU, проводим через ядра и возвращаем итог сверки с CPU. Пишем два PGM из данных GPU, если save равен true и сверка прошла.</dd></div></dl></div>
+<div class="l04-support-group"><h4>CPU-проверка этого примера — <a href="reference.html" target="_blank" rel="noopener">reference.hpp</a> из ZIP</h4><dl><div><dt><code>Histogram</code></dt><dd>std::array&lt;unsigned int, 256&gt;: по одному счётчику на яркость. histogram[77] — число пикселей яркости 77 после сглаживания.</dd></div><div><dt><code>bool verify(input, smooth, mask, histogram, threshold)</code></dt><dd>Строим эталон из исходного кадра input. Сверяем с ним оба кадра с GPU (smooth и mask), все 256 счётчиков и порог. Проверяем и сумму счётчиков: она должна равняться числу пикселей. Печатаем отчёт и возвращаем true при полном совпадении.</dd></div><div><dt><code>bool reference_tests()</code></dt><dd>До запуска ядер проверяем эталон на четырёх случаях с известным ответом: импульс, кадр 1×1 и гистограммы с двумя и с одной яркостью.</dd></div><div><dt><code>GrayImage gaussian_cpu(const GrayImage&amp; image)</code></dt><dd>Строим сглаженный кадр напрямую по окну 5×5 с повторением краёв. Округляем только итоговую сумму; промежуточные суммы GPU нам не нужны.</dd></div><div><dt><code>int otsu_cpu(const Histogram&amp; histogram)</code></dt><dd>Для каждого порога заново подсчитываем пиксели и суммы яркостей в обеих группах. Возвращаем первый порог с максимальной оценкой или 0, если нет допустимого разделения.</dd></div></dl></div>
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>__syncthreads(), atomicAdd(address, value)</code></dt><dd>Барьер разделяет этапы работы внутри блока. Атомарное сложение сохраняет вклады потоков, обновляющих один счётчик, но не заставляет потоки ждать друг друга в конце этапа.</dd></div><div><dt><code>cudaEventRecord, cudaStreamWaitEvent, cudaEventSynchronize</code></dt><dd>Событие отмечает завершение уже поставленной в очередь работы. Через ready передаём зависимость от compute к transfer, а через downloaded даём CPU дождаться копий.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-18">Строка 18</a>: Сравни выходы двух проходов Гаусса: в rows пишем сумму без деления, а в строке 32 округляем итог после вертикального прохода.</p><p><a href="#line-40">Строка 40</a>: Сравни два барьера вокруг atomicAdd в local. Проследи путь потока с i ≥ count: пикселя у него нет, но оба барьера он проходит.</p><p><a href="#line-51">Строка 51</a>: Сравни bins и sum: первый хранит числа пикселей по яркостям, второй — сумму всех яркостей. На большом кадре она может не поместиться в 32 бита, поэтому в строке 54 умножаем уже в uint64_t.</p><p><a href="#line-69">Строка 69</a>: Посмотри, почему при равных оценках Отсу остаётся первый порог: перебираем яркости по возрастанию и обновляем порог только при строгом улучшении.</p><p><a href="#line-79">Строка 79</a>: Проследи, где применяем порог Отсу: сравниваем с ним сглаженный пиксель. Пиксель ровно на пороге остаётся чёрным; только яркость выше порога даёт 255.</p><p><a href="#line-92">Строка 92</a>: Найди в закреплённом буфере pixels место под исходник, сглаженный кадр и маску. Участки начинаются со смещений 0, count и 2 * count байтов. Отдельный буфер на следующей строке принимает счётчики и порог.</p><p><a href="#line-109">Строка 109</a>: Найди сброс bins: cudaMemsetAsync идёт в ту же очередь compute перед histogram_shared. Обнуление local внутри ядра чистит счётчики только своего блока, а не bins.</p><p><a href="#line-119">Строка 119</a>: Найди первую границу на схеме: ready ставим в compute после make_mask на строке 116, а ожидание — в очередь transfer.</p><p><a href="#line-121">Строка 121</a>: Проследи копию из mask.data на GPU в pixels + 2 * count на CPU. cudaMemcpyAsync переносит count байтов, по одному на пиксель. Ожидание ready само ничего не копирует.</p><p><a href="#line-127">Строка 127</a>: Найди вторую границу: теперь downloaded ждёт сам CPU. Сопоставь запись этого события после четырёх копий с первым чтением pixels в строках 129–130.</p><p><a href="#line-135">Строка 135</a>: Посмотри, что сверяем с CPU: оба кадра попиксельно, все 256 счётчиков, их сумму и порог. В файлы пишем результаты GPU только после успешной сверки.</p><p><a href="#line-160">Строка 160</a>: Найди второй вход: кадр 73×19 строим без файла и проверяем тем же run_image. В его последнем блоке всего 107 потоков с пикселями из 256.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общий вспомогательный заголовок." data-how="support.cuh даёт GrayImage, чтение и запись PGM P5, DeviceBuffer, check и report." data-why="Работу с файлами и обработку ошибок не дублируем, но ядра, копии, барьеры и события оставляем в листинге."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2" data-what="Подключаем частный заголовок этой программы." data-how="reference.hpp определяет Histogram и CPU-функции gaussian_cpu, otsu_cpu, verify и reference_tests." data-why="В GPU-листинге остаются только вызовы проверок; сам эталон считает заново и не использует промежуточные данные GPU."><span class="line-no" aria-hidden="true">2</span><span class="src">#include &quot;reference.hpp&quot;</span></span>
+<span class="source-line" id="line-3"><span class="line-no" aria-hidden="true">3</span><span class="src"></span></span>
+<span class="source-line" id="line-4"><span class="line-no" aria-hidden="true">4</span><span class="src">#include &lt;algorithm&gt;</span></span>
+<span class="source-line" id="line-5"><span class="line-no" aria-hidden="true">5</span><span class="src"></span></span>
+<span class="source-line" id="line-6"><span class="line-no" aria-hidden="true">6</span><span class="src comment">// GPU, этап 1: два прохода. Горизонтальная сумма ≤ 4080, деления ещё нет.</span></span>
+<span class="source-line" id="line-7" data-what="Объявляем ядро горизонтального прохода." data-how="__global__ помечает функцию, которую запускаем с CPU на GPU. input указывает на байты исходника, rows — на промежуточные суммы uint16_t." data-why="Выносим горизонтальные суммы в rows, чтобы второй проход мог взять готовые значения у соседних строк."><span class="line-no" aria-hidden="true">7</span><span class="src">__global__ void gaussian_horizontal(const std::uint8_t* input, std::uint16_t* rows,</span></span>
+<span class="source-line" id="line-8"><span class="line-no" aria-hidden="true">8</span><span class="src">                                    int width, int height) {</span></span>
+<span class="source-line" id="line-9" data-what="Находим линейный индекс потока во всём кадре." data-how="Пропускаем blockIdx.x полных блоков по blockDim.x потоков и добавляем threadIdx.x — номер потока внутри блока." data-why="Не привязываем блок к строке: ниже получаем столбец как i % width, а строку как i / width."><span class="line-no" aria-hidden="true">9</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line" id="line-10" data-what="Останавливаем лишние потоки горизонтального ядра." data-how="Индексы от width * height и выше лежат в хвосте последнего округлённого вверх блока." data-why="Здесь у потока без пикселя нет работы. В гистограмме ниже такой поток ещё помогает обнулять и переносить счётчики."><span class="line-no" aria-hidden="true">10</span><span class="src">    if (i &gt;= width * height) return;</span></span>
+<span class="source-line" id="line-11"><span class="line-no" aria-hidden="true">11</span><span class="src">    const int weights[5] = {1, 4, 6, 4, 1};</span></span>
+<span class="source-line" id="line-12"><span class="line-no" aria-hidden="true">12</span><span class="src">    const int x = i % width, y = i / width;</span></span>
+<span class="source-line" id="line-13"><span class="line-no" aria-hidden="true">13</span><span class="src">    int sum = 0;</span></span>
+<span class="source-line" id="line-14"><span class="line-no" aria-hidden="true">14</span><span class="src">    for (int dx = -2; dx &lt;= 2; ++dx) {</span></span>
+<span class="source-line" id="line-15" data-what="Прижимаем горизонтального соседа к краю." data-how="Ограничиваем x + dx диапазоном от 0 до width − 1: за левым и правым краями берём крайний столбец." data-why="Так считаем все пять вкладов даже на краю кадра, не читая за его пределами."><span class="line-no" aria-hidden="true">15</span><span class="src">        const int xx = min(max(x + dx, 0), width - 1);</span></span>
+<span class="source-line" id="line-16" data-what="Добавляем в сумму вклад одного соседа по строке." data-how="В input[y * width + xx] пропускаем y полных строк по width байтов и берём столбец xx. Индекс веса dx + 2 лежит в диапазоне 0…4." data-why="У края один байт кадра может участвовать несколько раз: вес задаёт смещение dx в окне, а не прижатая координата xx."><span class="line-no" aria-hidden="true">16</span><span class="src">        sum += input[y * width + xx] * weights[dx + 2];</span></span>
+<span class="source-line" id="line-17"><span class="line-no" aria-hidden="true">17</span><span class="src">    }</span></span>
+<span class="source-line key" id="line-18" data-what="Сохраняем горизонтальную сумму без деления." data-how="rows[i] получает сумму пяти взвешенных байтов, от 0 до 4080, в элемент uint16_t." data-why="Переносим во второй проход точную сумму: деление на 16 с округлением уже здесь могло бы изменить итог фильтра."><span class="line-no" aria-hidden="true">18</span><span class="src">    rows[i] = sum;</span></span>
+<span class="source-line" id="line-19"><span class="line-no" aria-hidden="true">19</span><span class="src">}</span></span>
+<span class="source-line" id="line-20"><span class="line-no" aria-hidden="true">20</span><span class="src"></span></span>
+<span class="source-line" id="line-21"><span class="line-no" aria-hidden="true">21</span><span class="src">__global__ void gaussian_vertical(const std::uint16_t* rows, std::uint8_t* output,</span></span>
+<span class="source-line" id="line-22"><span class="line-no" aria-hidden="true">22</span><span class="src">                                  int width, int height) {</span></span>
+<span class="source-line" id="line-23"><span class="line-no" aria-hidden="true">23</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line" id="line-24" data-what="Останавливаем лишние потоки вертикального ядра." data-how="Как и в первом проходе, отсекаем индексы i ≥ width * height." data-why="Иначе эти потоки могли бы прочитать rows или записать output за пределами кадра."><span class="line-no" aria-hidden="true">24</span><span class="src">    if (i &gt;= width * height) return;</span></span>
+<span class="source-line" id="line-25"><span class="line-no" aria-hidden="true">25</span><span class="src">    const int weights[5] = {1, 4, 6, 4, 1};</span></span>
+<span class="source-line" id="line-26"><span class="line-no" aria-hidden="true">26</span><span class="src">    const int x = i % width, y = i / width;</span></span>
+<span class="source-line" id="line-27"><span class="line-no" aria-hidden="true">27</span><span class="src">    int sum = 0;</span></span>
+<span class="source-line" id="line-28"><span class="line-no" aria-hidden="true">28</span><span class="src">    for (int dy = -2; dy &lt;= 2; ++dy) {</span></span>
+<span class="source-line" id="line-29" data-what="Прижимаем вертикального соседа к краю." data-how="Ограничиваем y + dy диапазоном от 0 до height − 1; столбец x не меняем." data-why="У верхнего и нижнего краёв повторяем крайнюю строку, как в прямой 2D-свёртке CPU."><span class="line-no" aria-hidden="true">29</span><span class="src">        const int yy = min(max(y + dy, 0), height - 1);</span></span>
+<span class="source-line" id="line-30" data-what="Добавляем взвешенную сумму из соседней строки." data-how="Берём rows[yy * width + x]: пропускаем yy строк по width элементов uint16_t и остаёмся в столбце x. Вес берём по dy + 2." data-why="Второй проход читает суммы первого, а не исходные байты: так считаем окно 5×5 за два прохода по пять отсчётов на пиксель."><span class="line-no" aria-hidden="true">30</span><span class="src">        sum += rows[yy * width + x] * weights[dy + 2];</span></span>
+<span class="source-line" id="line-31"><span class="line-no" aria-hidden="true">31</span><span class="src">    }</span></span>
+<span class="source-line" id="line-32" data-what="Нормируем и округляем результат после обоих проходов." data-how="Сумма весов в каждом проходе равна 16, поэтому делим на 16 × 16 = 256. Прибавляем 128 перед целочисленным делением, чтобы округлить до ближайшего целого, половины — вверх." data-why="До этой строки не округляем ничего, поэтому получаем тот же байт, что при прямой свёртке 5×5 на CPU."><span class="line-no" aria-hidden="true">32</span><span class="src">    output[i] = (sum + 128) / 256;  // Единственное округление, сумма ≤ 65280.</span></span>
+<span class="source-line" id="line-33"><span class="line-no" aria-hidden="true">33</span><span class="src">}</span></span>
+<span class="source-line" id="line-34"><span class="line-no" aria-hidden="true">34</span><span class="src"></span></span>
+<span class="source-line" id="line-35"><span class="line-no" aria-hidden="true">35</span><span class="src comment">// GPU, этап 2: даже неактивные пиксельные потоки проходят оба барьера.</span></span>
+<span class="source-line" id="line-36"><span class="line-no" aria-hidden="true">36</span><span class="src">__global__ void histogram_shared(const std::uint8_t* image, unsigned int* bins,</span></span>
+<span class="source-line" id="line-37"><span class="line-no" aria-hidden="true">37</span><span class="src">                                 int count) {</span></span>
+<span class="source-line" id="line-38" data-what="Выделяем отдельную гистограмму для каждого блока." data-how="local содержит 256 счётчиков в shared memory; это не общая global-гистограмма bins." data-why="Пиксели блока сначала накапливаются локально, затем один раз на bin добавляются в общий результат."><span class="line-no" aria-hidden="true">38</span><span class="src">    __shared__ unsigned int local[256];</span></span>
+<span class="source-line" id="line-39" data-what="Распределяем обнуление local между потоками." data-how="Каждый поток обнуляет bin = threadIdx.x, затем bins через шаг blockDim.x, пока индекс меньше 256." data-why="Все 256 ячеек будут обнулены даже при другом числе потоков блока; один поток не обязан делать всё сам."><span class="line-no" aria-hidden="true">39</span><span class="src">    for (int bin = threadIdx.x; bin &lt; 256; bin += blockDim.x) local[bin] = 0;</span></span>
+<span class="source-line key" id="line-40" data-what="Ставим барьер после обнуления local." data-how="К накоплению переходим, только когда все потоки блока дошли до __syncthreads и их записи в local стали видны друг другу." data-why="Иначе позднее обнуление могло бы стереть уже добавленный другим потоком вклад."><span class="line-no" aria-hidden="true">40</span><span class="src">    __syncthreads();</span></span>
+<span class="source-line" id="line-41"><span class="line-no" aria-hidden="true">41</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line" id="line-42" data-what="Учитываем яркость пикселя в локальной гистограмме." data-how="При i &lt; count атомарно прибавляем 1 к local[image[i]]. Если пикселя нет, пропускаем только прибавление." data-why="У пикселей одной яркости общий счётчик: атомарность сохраняет оба вклада. Без пикселя поток всё равно участвует в переносе счётчиков."><span class="line-no" aria-hidden="true">42</span><span class="src">    if (i &lt; count) atomicAdd(&amp;local[image[i]], 1u);</span></span>
+<span class="source-line" id="line-43" data-what="Заканчиваем фазу локального накопления." data-how="Второй __syncthreads выполняют все потоки, включая не имеющие пикселя в последнем блоке." data-why="Ни один поток не начнёт переносить local в global до завершения всех локальных atomicAdd этого блока."><span class="line-no" aria-hidden="true">43</span><span class="src">    __syncthreads();</span></span>
+<span class="source-line" id="line-44"><span class="line-no" aria-hidden="true">44</span><span class="src">    for (int bin = threadIdx.x; bin &lt; 256; bin += blockDim.x) {</span></span>
+<span class="source-line" id="line-45" data-what="Добавляем готовый локальный bin в global." data-how="Поток, которому достался bin, выполняет atomicAdd(&amp;bins[bin], local[bin]); разные блоки могут обновлять один global-bin одновременно." data-why="Собираем единую гистограмму всего кадра без потери вкладов между блоками; global-массив отдельно обнуляем перед запуском."><span class="line-no" aria-hidden="true">45</span><span class="src">        atomicAdd(&amp;bins[bin], local[bin]);</span></span>
+<span class="source-line" id="line-46"><span class="line-no" aria-hidden="true">46</span><span class="src">    }</span></span>
+<span class="source-line" id="line-47"><span class="line-no" aria-hidden="true">47</span><span class="src">}</span></span>
+<span class="source-line" id="line-48"><span class="line-no" aria-hidden="true">48</span><span class="src"></span></span>
+<span class="source-line" id="line-49"><span class="line-no" aria-hidden="true">49</span><span class="src comment">// GPU, этап 3: всего 256 bins, один поток выбирает первый максимум Отсу.</span></span>
+<span class="source-line" id="line-50"><span class="line-no" aria-hidden="true">50</span><span class="src">__global__ void otsu(const unsigned int* bins, unsigned int* threshold) {</span></span>
+<span class="source-line key" id="line-51" data-what="Заводим две переменные для итогов по всему кадру." data-how="Ниже в total суммируем счётчики, а в sum — яркости с учётом числа пикселей: value * bins[value]. Перед умножением приводим value к uint64_t." data-why="Сумма яркостей может выйти за пределы 32 бит, даже если каждый отдельный счётчик помещается в unsigned int."><span class="line-no" aria-hidden="true">51</span><span class="src">    std::uint64_t total = 0, sum = 0;</span></span>
+<span class="source-line" id="line-52"><span class="line-no" aria-hidden="true">52</span><span class="src">    for (int value = 0; value &lt; 256; ++value) {</span></span>
+<span class="source-line" id="line-53"><span class="line-no" aria-hidden="true">53</span><span class="src">        total += bins[value];</span></span>
+<span class="source-line" id="line-54"><span class="line-no" aria-hidden="true">54</span><span class="src">        sum += std::uint64_t(value) * bins[value];</span></span>
+<span class="source-line" id="line-55"><span class="line-no" aria-hidden="true">55</span><span class="src">    }</span></span>
+<span class="source-line" id="line-56" data-what="Начинаем с пустой левой группы." data-how="left_count считает пиксели, left_sum — сумму их яркостей. Для очередного t добавляем bins[t] к числу пикселей и t * bins[t] к сумме." data-why="Переходя от одного порога к следующему, не пересчитываем уже учтённые ячейки гистограммы."><span class="line-no" aria-hidden="true">56</span><span class="src">    std::uint64_t left_count = 0, left_sum = 0;</span></span>
+<span class="source-line" id="line-57"><span class="line-no" aria-hidden="true">57</span><span class="src">    double best = -1;</span></span>
+<span class="source-line" id="line-58" data-what="Записываем порог по умолчанию." data-how="Сначала кладём 0 в *threshold. Цикл меняет его только при допустимом разделении с оценкой выше best." data-why="У однотонного кадра такого разделения нет, поэтому make_mask всё равно получит определённый порог."><span class="line-no" aria-hidden="true">58</span><span class="src">    *threshold = 0;  // Для постоянного кадра нет допустимого разделения.</span></span>
+<span class="source-line" id="line-59"><span class="line-no" aria-hidden="true">59</span><span class="src">    for (int t = 0; t &lt; 255; ++t) {</span></span>
+<span class="source-line" id="line-60"><span class="line-no" aria-hidden="true">60</span><span class="src">        left_count += bins[t];</span></span>
+<span class="source-line" id="line-61"><span class="line-no" aria-hidden="true">61</span><span class="src">        left_sum += std::uint64_t(t) * bins[t];</span></span>
+<span class="source-line" id="line-62"><span class="line-no" aria-hidden="true">62</span><span class="src">        const auto right_count = total - left_count;</span></span>
+<span class="source-line" id="line-63" data-what="Пропускаем пороги, оставившие одну группу пустой." data-how="Слева пиксели с яркостью ≤ t, справа — с яркостью &gt; t. Число пикселей справа получили вычитанием left_count из total." data-why="Пустая группа не даёт разделения; без этой проверки знаменатель оценки в строке 68 был бы нулевым."><span class="line-no" aria-hidden="true">63</span><span class="src">        if (left_count == 0 || right_count == 0) continue;</span></span>
+<span class="source-line" id="line-64"><span class="line-no" aria-hidden="true">64</span><span class="src comment">        // До умножений переходим в double: произведения сумм могут быть велики.</span></span>
+<span class="source-line" id="line-65" data-what="Вычисляем разность двух перекрёстных произведений." data-how="Умножаем сумму яркостей каждой группы на число пикселей другой группы. Обе суммы переводим в double до умножения; правая сумма равна sum − left_sum." data-why="Целые суммы помещаются в uint64_t, но их произведения с числом пикселей могут не поместиться."><span class="line-no" aria-hidden="true">65</span><span class="src">        const double difference = double(left_sum) * right_count -</span></span>
+<span class="source-line" id="line-66"><span class="line-no" aria-hidden="true">66</span><span class="src">                                  double(sum - left_sum) * left_count;</span></span>
+<span class="source-line" id="line-67"><span class="line-no" aria-hidden="true">67</span><span class="src comment">        // Общее произведение сохраняет равенство симметричных разбиений.</span></span>
+<span class="source-line" id="line-68" data-what="Вычисляем оценку разделения при пороге t." data-how="Квадрат difference делим на произведение размеров двух групп. Перед умножением приводим left_count к double." data-why="Оценка учитывает не только разницу средних яркостей, но и число пикселей в каждой группе."><span class="line-no" aria-hidden="true">68</span><span class="src">        const double score = difference * difference / (double(left_count) * right_count);</span></span>
+<span class="source-line key" id="line-69" data-what="Принимаем только строго лучшую оценку." data-how="Перебираем t по возрастанию. Если score равно best, не обновляем ни best, ни *threshold." data-why="Если между занятыми ячейками несколько порогов дают одно и то же разбиение, сохраняем первый. CPU-эталон разрешает ничью так же."><span class="line-no" aria-hidden="true">69</span><span class="src">        if (score &gt; best) {</span></span>
+<span class="source-line" id="line-70"><span class="line-no" aria-hidden="true">70</span><span class="src">            best = score;</span></span>
+<span class="source-line" id="line-71"><span class="line-no" aria-hidden="true">71</span><span class="src">            *threshold = t;</span></span>
+<span class="source-line" id="line-72"><span class="line-no" aria-hidden="true">72</span><span class="src">        }</span></span>
+<span class="source-line" id="line-73"><span class="line-no" aria-hidden="true">73</span><span class="src">    }</span></span>
+<span class="source-line" id="line-74"><span class="line-no" aria-hidden="true">74</span><span class="src">}</span></span>
+<span class="source-line" id="line-75"><span class="line-no" aria-hidden="true">75</span><span class="src"></span></span>
+<span class="source-line" id="line-76"><span class="line-no" aria-hidden="true">76</span><span class="src">__global__ void make_mask(const std::uint8_t* image, std::uint8_t* mask,</span></span>
+<span class="source-line" id="line-77"><span class="line-no" aria-hidden="true">77</span><span class="src">                          const unsigned int* threshold, int count) {</span></span>
+<span class="source-line" id="line-78"><span class="line-no" aria-hidden="true">78</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line key" id="line-79" data-what="Записываем байт чёрно-белой маски." data-how="Только при i &lt; count сравниваем image[i] с порогом по адресу threshold на GPU. Если яркость выше порога, пишем 255, иначе 0." data-why="Яркость ровно T оставляем чёрной: белое соответствует правой группе Отсу, где яркости строго больше T."><span class="line-no" aria-hidden="true">79</span><span class="src">    if (i &lt; count) mask[i] = image[i] &gt; *threshold ? 255 : 0;</span></span>
+<span class="source-line" id="line-80"><span class="line-no" aria-hidden="true">80</span><span class="src">}</span></span>
+<span class="source-line" id="line-81"><span class="line-no" aria-hidden="true">81</span><span class="src"></span></span>
+<span class="source-line" id="line-82"><span class="line-no" aria-hidden="true">82</span><span class="src comment">// Этап 4: очередь compute отдаёт готовую маску очереди transfer через event.</span></span>
+<span class="source-line" id="line-83"><span class="line-no" aria-hidden="true">83</span><span class="src">bool run_image(const GrayImage&amp; image, bool save) {</span></span>
+<span class="source-line" id="line-84" data-what="Узнаём число пикселей в текущем кадре." data-how="image.pixels.size() равно width * height, и для обоих входов этого примера значение помещается в int." data-why="По count рассчитываем объём памяти, число блоков и размеры копий."><span class="line-no" aria-hidden="true">84</span><span class="src">    const int count = int(image.pixels.size());</span></span>
+<span class="source-line" id="line-85"><span class="line-no" aria-hidden="true">85</span><span class="src">    constexpr int threads = 256;</span></span>
+<span class="source-line" id="line-86" data-what="Округляем число блоков вверх." data-how="Для положительного count формула (count − 1) / threads + 1 округляет число блоков вверх. В блоке 256 потоков." data-why="Ни один пиксель не останется без потока. Лишние потоки гистограммы не читают кадр, но проходят барьеры."><span class="line-no" aria-hidden="true">86</span><span class="src">    const int blocks = (count - 1) / threads + 1;  // Последний блок неполный.</span></span>
+<span class="source-line" id="line-87" data-what="Выделяем три массива яркостей на GPU." data-how="Каждый DeviceBuffer&lt;std::uint8_t&gt; вызывает cudaMalloc для count байтов. При выходе из run_image эти буферы освобождаются через cudaFree." data-why="Отдельные input, smooth и mask хранят исходник, сглаженный кадр и чёрно-белую маску."><span class="line-no" aria-hidden="true">87</span><span class="src">    DeviceBuffer&lt;std::uint8_t&gt; input(count), smooth(count), mask(count);</span></span>
+<span class="source-line" id="line-88" data-what="Выделяем место для горизонтальных сумм." data-how="DeviceBuffer&lt;std::uint16_t&gt; выделяет count * sizeof(std::uint16_t) байтов: по одному двухбайтовому элементу на пиксель." data-why="Сумма до 4080 не помещается в один байт. Вертикальный проход получает её без раннего округления."><span class="line-no" aria-hidden="true">88</span><span class="src">    DeviceBuffer&lt;std::uint16_t&gt; rows(count);</span></span>
+<span class="source-line" id="line-89" data-what="Выделяем память для статистики на GPU." data-how="DeviceBuffer&lt;unsigned int&gt; выделяет 256 счётчиков яркости в bins и один элемент для порога в threshold." data-why="Массив bins отдельно обнуляем перед накоплением; ядро otsu само записывает порог."><span class="line-no" aria-hidden="true">89</span><span class="src">    DeviceBuffer&lt;unsigned int&gt; bins(256), threshold(1);</span></span>
+<span class="source-line" id="line-90"><span class="line-no" aria-hidden="true">90</span><span class="src">    std::uint8_t* pixels = nullptr;</span></span>
+<span class="source-line" id="line-91"><span class="line-no" aria-hidden="true">91</span><span class="src">    unsigned int* statistics = nullptr;</span></span>
+<span class="source-line key" id="line-92" data-what="Выделяем один буфер CPU для исходника и двух выходов." data-how="cudaMallocHost выделяет 3 * count байтов закреплённой памяти: первые count под вход, следующие под сглаженный кадр, последние под маску." data-why="Закреплённые страницы подходят для асинхронных копий. Не освобождаем их, пока GPU ещё может обращаться к этим адресам."><span class="line-no" aria-hidden="true">92</span><span class="src">    check(cudaMallocHost(&amp;pixels, std::size_t(count) * 3));</span></span>
+<span class="source-line" id="line-93" data-what="Выделяем отдельный приёмник статистики на CPU." data-how="cudaMallocHost выделяет 257 * sizeof(unsigned int) байтов: 256 счётчиков и порог в последней ячейке." data-why="Статистику храним отдельно от байтов кадра: элементы unsigned int шире одного байта."><span class="line-no" aria-hidden="true">93</span><span class="src">    check(cudaMallocHost(&amp;statistics, 257 * sizeof(unsigned int)));</span></span>
+<span class="source-line" id="line-94"><span class="line-no" aria-hidden="true">94</span><span class="src">    std::copy(image.pixels.begin(), image.pixels.end(), pixels);</span></span>
+<span class="source-line" id="line-95"><span class="line-no" aria-hidden="true">95</span><span class="src">    cudaStream_t compute, transfer;</span></span>
+<span class="source-line" id="line-96"><span class="line-no" aria-hidden="true">96</span><span class="src">    cudaEvent_t ready, downloaded;</span></span>
+<span class="source-line" id="line-97" data-what="Создаём очередь compute." data-how="С cudaStreamNonBlocking эта очередь не синхронизируется неявно с legacy default stream." data-why="Между compute и transfer задаём порядок сами. Флаг не обещает, что их команды будут выполняться одновременно."><span class="line-no" aria-hidden="true">97</span><span class="src">    check(cudaStreamCreateWithFlags(&amp;compute, cudaStreamNonBlocking));</span></span>
+<span class="source-line" id="line-98" data-what="Создаём отдельную nonblocking-очередь выгрузки." data-how="transfer — другой дескриптор с тем же cudaStreamNonBlocking; порядок compute не переносится на него автоматически." data-why="Перед D2H понадобится явная связь через ready, иначе transfer могла бы читать ещё не готовые данные."><span class="line-no" aria-hidden="true">98</span><span class="src">    check(cudaStreamCreateWithFlags(&amp;transfer, cudaStreamNonBlocking));</span></span>
+<span class="source-line" id="line-99" data-what="Создаём событие ready." data-how="С cudaEventDisableTiming событие не хранит время срабатывания для замеров. downloaded на следующей строке создаём с тем же флагом." data-why="Здесь нужна только отметка о завершении работы в очереди, а не длительность вычислений или копий."><span class="line-no" aria-hidden="true">99</span><span class="src">    check(cudaEventCreateWithFlags(&amp;ready, cudaEventDisableTiming));</span></span>
+<span class="source-line" id="line-100"><span class="line-no" aria-hidden="true">100</span><span class="src">    check(cudaEventCreateWithFlags(&amp;downloaded, cudaEventDisableTiming));</span></span>
+<span class="source-line" id="line-101"><span class="line-no" aria-hidden="true">101</span><span class="src"></span></span>
+<span class="source-line" id="line-102" data-what="Ставим загрузку исходника первой в очередь вычислений." data-how="cudaMemcpyAsync ставит в compute копию count байтов с CPU на GPU: из первого участка pixels в input.data." data-why="Горизонтальное ядро в той же очереди начнёт работу после загрузки, без отдельного события."><span class="line-no" aria-hidden="true">102</span><span class="src">    check(cudaMemcpyAsync(input.data, pixels, count, cudaMemcpyHostToDevice, compute));</span></span>
+<span class="source-line" id="line-103" data-what="Ставим запуск первого прохода в compute." data-how="Задаём blocks блоков по threads потоков и 0 байтов дополнительной (динамической) shared memory на блок. Четвёртый параметр — очередь compute." data-why="Загрузка input уже стоит в той же очереди. Первому проходу не нужно ждать её через отдельное событие."><span class="line-no" aria-hidden="true">103</span><span class="src">    gaussian_horizontal&lt;&lt;&lt;blocks, threads, 0, compute&gt;&gt;&gt;(</span></span>
+<span class="source-line" id="line-104" data-what="Передаём ядру вход, выход и размеры кадра." data-how="input.data указывает на байты входа, rows.data — на двухбайтовые суммы. Ширина и высота задают границы кадра." data-why="Пишем в отдельный массив rows, чтобы чтение соседей не захватило результаты первого прохода."><span class="line-no" aria-hidden="true">104</span><span class="src">        input.data, rows.data, image.width, image.height);</span></span>
+<span class="source-line" id="line-105" data-what="Проверяем статус CUDA сразу после запуска." data-how="cudaGetLastError() возвращает и сбрасывает последний статус CUDA в текущем потоке CPU. Это может быть и ошибка более ранней асинхронной команды." data-why="Ловим, например, неверную конфигурацию запуска. Успех здесь не означает, что ядро уже отработало: вызов не ждёт его завершения."><span class="line-no" aria-hidden="true">105</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-106" data-what="Ставим вертикальный проход следом за горизонтальным." data-how="Запускаем с той же сеткой в compute. На следующей строке передаём rows.data на вход, smooth.data — на выход." data-why="Порядок внутри compute гарантирует, что вертикальное ядро увидит все записанные горизонтальные суммы."><span class="line-no" aria-hidden="true">106</span><span class="src">    gaussian_vertical&lt;&lt;&lt;blocks, threads, 0, compute&gt;&gt;&gt;(</span></span>
+<span class="source-line" id="line-107"><span class="line-no" aria-hidden="true">107</span><span class="src">        rows.data, smooth.data, image.width, image.height);</span></span>
+<span class="source-line" id="line-108"><span class="line-no" aria-hidden="true">108</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line key" id="line-109" data-what="Ставим обнуление общей гистограммы перед её сборкой." data-how="cudaMemsetAsync заполняет нулём 256 * sizeof(unsigned int) байтов по адресу bins.data в очереди compute." data-why="DeviceBuffer оставляет содержимое неопределённым. Обнуление local внутри блоков не меняет этот массив в глобальной памяти."><span class="line-no" aria-hidden="true">109</span><span class="src">    check(cudaMemsetAsync(bins.data, 0, 256 * sizeof(unsigned int), compute));</span></span>
+<span class="source-line" id="line-110" data-what="Запускаем сбор гистограммы сглаженного кадра." data-how="histogram_shared берёт count пикселей из smooth.data и добавляет вклады блоков в bins.data." data-why="Выбираем порог по сглаженным яркостям: make_mask ниже читает тот же smooth.data."><span class="line-no" aria-hidden="true">110</span><span class="src">    histogram_shared&lt;&lt;&lt;blocks, threads, 0, compute&gt;&gt;&gt;(smooth.data, bins.data, count);</span></span>
+<span class="source-line" id="line-111"><span class="line-no" aria-hidden="true">111</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-112" data-what="Запускаем выбор порога одним потоком GPU." data-how="В compute ставим один блок из одного потока. Ядро читает bins.data и пишет порог по адресу threshold.data." data-why="Гистограмма уже будет готова по порядку очереди. Порог остаётся на GPU для следующего ядра, его не нужно возвращать через CPU."><span class="line-no" aria-hidden="true">112</span><span class="src">    otsu&lt;&lt;&lt;1, 1, 0, compute&gt;&gt;&gt;(bins.data, threshold.data);</span></span>
+<span class="source-line" id="line-113"><span class="line-no" aria-hidden="true">113</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-114"><span class="line-no" aria-hidden="true">114</span><span class="src">    make_mask&lt;&lt;&lt;blocks, threads, 0, compute&gt;&gt;&gt;(smooth.data, mask.data, threshold.data, count);</span></span>
+<span class="source-line" id="line-115"><span class="line-no" aria-hidden="true">115</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-116" data-what="Ставим отметку ready после вычислений." data-how="cudaEventRecord(ready, compute) привязывает событие к работе, уже поставленной в compute; последним из ядер там стоит make_mask." data-why="Одной отметкой сообщаем transfer о готовности всех четырёх результатов. Сама запись события ничего не копирует."><span class="line-no" aria-hidden="true">116</span><span class="src">    check(cudaEventRecord(ready, compute));</span></span>
+<span class="source-line" id="line-117"><span class="line-no" aria-hidden="true">117</span><span class="src"></span></span>
+<span class="source-line" id="line-118"><span class="line-no" aria-hidden="true">118</span><span class="src comment">    // Обе очереди nonblocking: без этого ожидания не было бы зависимости.</span></span>
+<span class="source-line key" id="line-119" data-what="Ставим ожидание ready в transfer, а не на CPU." data-how="cudaStreamWaitEvent(transfer, ready, 0) задерживает последующие команды transfer, пока compute не дойдёт до ready. Флаг 0 задаёт обычное ожидание события." data-why="Без этой связи между очередями копии могли бы прочитать данные GPU до записи. Порядок внутри compute защищает только команды самой compute."><span class="line-no" aria-hidden="true">119</span><span class="src">    check(cudaStreamWaitEvent(transfer, ready, 0));</span></span>
+<span class="source-line" id="line-120" data-what="Ставим обратную копию сглаженного кадра после ready." data-how="cudaMemcpyAsync ставит в transfer копию count байтов из smooth.data во второй участок памяти CPU, по адресу pixels + count." data-why="CPU проверит и сохранит именно результат двух проходов GPU."><span class="line-no" aria-hidden="true">120</span><span class="src">    check(cudaMemcpyAsync(pixels + count, smooth.data, count, cudaMemcpyDeviceToHost, transfer));</span></span>
+<span class="source-line key" id="line-121" data-what="Ставим выгрузку маски в transfer." data-how="Из mask.data переносим count байтов в третий участок буфера CPU: pixels + 2 * count. Направление — cudaMemcpyDeviceToHost." data-why="Маска и сглаженный кадр занимают непересекающиеся участки. Событие ready лишь задаёт порядок, а байты переносит эта копия."><span class="line-no" aria-hidden="true">121</span><span class="src">    check(cudaMemcpyAsync(pixels + 2 * count, mask.data, count, cudaMemcpyDeviceToHost, transfer));</span></span>
+<span class="source-line" id="line-122" data-what="Ставим выгрузку всех счётчиков гистограммы." data-how="Из bins.data в statistics копируем 256 * sizeof(unsigned int) байтов. Направление GPU → CPU и очередь transfer указаны на следующей строке." data-why="На CPU сверяем каждую ячейку, а не только сумму счётчиков или найденный порог."><span class="line-no" aria-hidden="true">122</span><span class="src">    check(cudaMemcpyAsync(statistics, bins.data, 256 * sizeof(unsigned int),</span></span>
+<span class="source-line" id="line-123"><span class="line-no" aria-hidden="true">123</span><span class="src">                          cudaMemcpyDeviceToHost, transfer));</span></span>
+<span class="source-line" id="line-124" data-what="Ставим выгрузку порога вслед за счётчиками." data-how="Берём sizeof(unsigned int) байтов из threshold.data и кладём по адресу statistics + 256. Это смещение в элементах unsigned int, не в байтах." data-why="Порог не затирает ни один счётчик: для него оставили последний элемент буфера."><span class="line-no" aria-hidden="true">124</span><span class="src">    check(cudaMemcpyAsync(statistics + 256, threshold.data, sizeof(unsigned int),</span></span>
+<span class="source-line" id="line-125"><span class="line-no" aria-hidden="true">125</span><span class="src">                          cudaMemcpyDeviceToHost, transfer));</span></span>
+<span class="source-line" id="line-126" data-what="Ставим отметку downloaded после выгрузки." data-how="Записываем событие в transfer после четырёх копий: сглаженного кадра, маски, гистограммы и порога." data-why="Готовности GPU-данных по ready ещё не хватает для чтения на CPU. Нужен признак, что копии дошли до приёмников."><span class="line-no" aria-hidden="true">126</span><span class="src">    check(cudaEventRecord(downloaded, transfer));</span></span>
+<span class="source-line key" id="line-127" data-what="Ждём downloaded на CPU." data-how="cudaEventSynchronize(downloaded) не вернёт успех, пока transfer не выполнит своё ожидание ready и все команды копирования перед событием." data-why="После этого читаем закреплённые приёмники. Ждать всю работу на GPU через cudaDeviceSynchronize не нужно."><span class="line-no" aria-hidden="true">127</span><span class="src">    check(cudaEventSynchronize(downloaded));  // Теперь CPU может читать pinned-буферы.</span></span>
+<span class="source-line" id="line-128"><span class="line-no" aria-hidden="true">128</span><span class="src"></span></span>
+<span class="source-line" id="line-129" data-what="Собираем сглаженный кадр на CPU после окончания копий." data-how="GrayImage хранит ширину, высоту и собственный вектор. Здесь вектор копирует второй участок pixels, а ниже binary берёт третий." data-why="Проверка и запись PGM используют обычные векторы с фактическими значениями GPU."><span class="line-no" aria-hidden="true">129</span><span class="src">    GrayImage result{image.width, image.height,</span></span>
+<span class="source-line" id="line-130"><span class="line-no" aria-hidden="true">130</span><span class="src">                     std::vector&lt;std::uint8_t&gt;(pixels + count, pixels + 2 * count)};</span></span>
+<span class="source-line" id="line-131"><span class="line-no" aria-hidden="true">131</span><span class="src">    GrayImage binary{image.width, image.height,</span></span>
+<span class="source-line" id="line-132"><span class="line-no" aria-hidden="true">132</span><span class="src">                     std::vector&lt;std::uint8_t&gt;(pixels + 2 * count, pixels + 3 * count)};</span></span>
+<span class="source-line" id="line-133"><span class="line-no" aria-hidden="true">133</span><span class="src">    Histogram histogram{};</span></span>
+<span class="source-line" id="line-134" data-what="Собираем гистограмму из скачанных счётчиков." data-how="std::copy_n переносит первые 256 элементов statistics в Histogram. Последний элемент statistics[256] — отдельный порог." data-why="CPU получает те же величины, с которыми работали ядра, и может сравнить их с эталоном."><span class="line-no" aria-hidden="true">134</span><span class="src">    std::copy_n(statistics, 256, histogram.begin());</span></span>
+<span class="source-line key" id="line-135" data-what="Сравниваем результаты GPU с CPU-эталоном." data-how="verify строит из исходника эталонные сглаживание, гистограмму, порог и маску. Проверяет оба кадра попиксельно, а счётчики — по одному и в сумме; отдельно сравнивает пороги." data-why="Даже если порог и число пикселей совпали, ошибки в отдельных ячейках гистограммы или пикселях не пройдут сверку."><span class="line-no" aria-hidden="true">135</span><span class="src">    const bool ok = verify(image, result, binary, histogram, int(statistics[256]));</span></span>
+<span class="source-line" id="line-136" data-what="Разрешаем сохранение только после успешной сверки." data-how="В ветку входим при save &amp;&amp; ok: для кадра с Ливси передали true, для маленького теста — false." data-why="Пишем проверенные результаты GPU; маленький тест не перезапишет файлы первого кадра."><span class="line-no" aria-hidden="true">136</span><span class="src">    if (save &amp;&amp; ok) {  // Только GPU-результат главного кадра, не CPU-эталон.</span></span>
+<span class="source-line" id="line-137" data-what="Записываем сглаженный кадр в out-gaussian.pgm." data-how="write_pgm пишет заголовок P5 с размерами кадра и максимумом 255, затем — байты пикселей подряд." data-why="Получаем отдельный файл, чтобы посмотреть результат Гаусса рядом с маской из следующей строки."><span class="line-no" aria-hidden="true">137</span><span class="src">        write_pgm(&quot;out-gaussian.pgm&quot;, result);</span></span>
+<span class="source-line" id="line-138"><span class="line-no" aria-hidden="true">138</span><span class="src">        write_pgm(&quot;out-mask.pgm&quot;, binary);</span></span>
+<span class="source-line" id="line-139"><span class="line-no" aria-hidden="true">139</span><span class="src">    }</span></span>
+<span class="source-line" id="line-140" data-what="Уничтожаем событие downloaded." data-how="Следом уничтожаем ready и обе очереди. Вызовы проверяем через check." data-why="Ожидание downloaded на строке 127 уже закончилось: на этом пути ни один запуск и ни одна копия не остались в очередях."><span class="line-no" aria-hidden="true">140</span><span class="src">    check(cudaEventDestroy(downloaded));</span></span>
+<span class="source-line" id="line-141"><span class="line-no" aria-hidden="true">141</span><span class="src">    check(cudaEventDestroy(ready));</span></span>
+<span class="source-line" id="line-142"><span class="line-no" aria-hidden="true">142</span><span class="src">    check(cudaStreamDestroy(transfer));</span></span>
+<span class="source-line" id="line-143"><span class="line-no" aria-hidden="true">143</span><span class="src">    check(cudaStreamDestroy(compute));</span></span>
+<span class="source-line" id="line-144"><span class="line-no" aria-hidden="true">144</span><span class="src">    check(cudaFreeHost(statistics));</span></span>
+<span class="source-line" id="line-145" data-what="Освобождаем закреплённый буфер pixels на CPU." data-how="Вызываем cudaFreeHost в пару к cudaMallocHost. Строкой выше тем же способом освободили statistics." data-why="После ожидания downloaded все копии, использовавшие эти адреса, завершены. Буферы GPU отдельно освободит DeviceBuffer при выходе из run_image."><span class="line-no" aria-hidden="true">145</span><span class="src">    check(cudaFreeHost(pixels));  // Все асинхронные обращения уже завершены.</span></span>
+<span class="source-line" id="line-146"><span class="line-no" aria-hidden="true">146</span><span class="src">    return ok;</span></span>
+<span class="source-line" id="line-147"><span class="line-no" aria-hidden="true">147</span><span class="src">}</span></span>
+<span class="source-line" id="line-148"><span class="line-no" aria-hidden="true">148</span><span class="src"></span></span>
+<span class="source-line" id="line-149"><span class="line-no" aria-hidden="true">149</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-150" data-what="Сначала проверяем сам CPU-эталон." data-how="reference_tests сверяет результаты сглаживания и выбора порога на примерах с известным ответом. При ошибке report(false) печатает FAIL и возвращает ненулевой код." data-why="Не используем эталон для проверки GPU, если он не прошёл свои простые тесты."><span class="line-no" aria-hidden="true">150</span><span class="src">    if (!reference_tests()) return report(false);</span></span>
+<span class="source-line" id="line-151" data-what="Читаем основной серый кадр из файла." data-how="read_pgm принимает двоичный PGM P5 с положительными размерами и максимумом 255. Возвращает GrayImage: ширину, высоту и width * height байтов, по одному на пиксель." data-why="Ниже проверяем ожидаемую геометрию главного кадра; малый кадр строим отдельно в программе."><span class="line-no" aria-hidden="true">151</span><span class="src">    const auto image = read_pgm(&quot;livesey.pgm&quot;);</span></span>
+<span class="source-line" id="line-152"><span class="line-no" aria-hidden="true">152</span><span class="src">    if (image.width != 209 || image.height != 121) {</span></span>
+<span class="source-line" id="line-153"><span class="line-no" aria-hidden="true">153</span><span class="src">        image_error(&quot;livesey.pgm&quot;, &quot;ожидаем учебный кадр 209×121&quot;);</span></span>
+<span class="source-line" id="line-154"><span class="line-no" aria-hidden="true">154</span><span class="src">    }</span></span>
+<span class="source-line" id="line-155"><span class="line-no" aria-hidden="true">155</span><span class="src">    std::puts(&quot;Gaussian [1, 4, 6, 4, 1]², clamp; округление только после двух проходов.&quot;);</span></span>
+<span class="source-line" id="line-156"><span class="line-no" aria-hidden="true">156</span><span class="src">    bool ok = run_image(image, true);</span></span>
+<span class="source-line" id="line-157" data-what="Создаём маленький кадр без дополнительного файла." data-how="GrayImage small имеет 73 столбца, 19 строк и вектор из width * height байтов, который заполняем в следующем цикле." data-why="Проверяем ещё одну геометрию и неполный последний блок тем же вычислительным путём."><span class="line-no" aria-hidden="true">157</span><span class="src">    GrayImage small{73, 19, std::vector&lt;std::uint8_t&gt;(73 * 19)};</span></span>
+<span class="source-line" id="line-158"><span class="line-no" aria-hidden="true">158</span><span class="src">    for (int y = 0; y &lt; small.height; ++y) {</span></span>
+<span class="source-line" id="line-159"><span class="line-no" aria-hidden="true">159</span><span class="src">        for (int x = 0; x &lt; small.width; ++x) {</span></span>
+<span class="source-line key" id="line-160" data-what="Задаём яркость одного пикселя тестового кадра." data-how="Для столбца x и строки y считаем (17 * x + 31 * y + x * y) % 256. Остаток даёт яркость от 0 до 255." data-why="Вход одинаков при каждом запуске: не нужен ни генератор случайных чисел, ни второй PGM."><span class="line-no" aria-hidden="true">160</span><span class="src">            small.pixels[y * small.width + x] = (17 * x + 31 * y + x * y) % 256;</span></span>
+<span class="source-line" id="line-161"><span class="line-no" aria-hidden="true">161</span><span class="src">        }</span></span>
+<span class="source-line" id="line-162"><span class="line-no" aria-hidden="true">162</span><span class="src">    }</span></span>
+<span class="source-line" id="line-163" data-what="Проверяем маленький кадр, сохраняя общий итог." data-how="Сначала выполняем run_image(small, false), затем объединяем его результат с прежним ok через &amp;&amp;." data-why="Второй тест запускается даже при неуспехе первого, но не сохраняет файлы и не может скрыть предыдущую ошибку."><span class="line-no" aria-hidden="true">163</span><span class="src">    ok = run_image(small, false) &amp;&amp; ok;</span></span>
+<span class="source-line" id="line-164" data-what="Печатаем итог двух запусков." data-how="report(ok) печатает PASS и возвращает 0, если оба кадра прошли сверку. Иначе печатает FAIL и возвращает ненулевой код." data-why="Результат может проверить и читатель, и автоматический запуск."><span class="line-no" aria-hidden="true">164</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-165"><span class="line-no" aria-hidden="true">165</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти два размера и сверь результат</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Gaussian [1, 4, 6, 4, 1]², clamp; округление только после двух проходов.
+209×121: T GPU/CPU = 77/77; total = 25289/25289; white GPU/CPU = 5491/5491
+Несовпадения: Gaussian = 0; bins = 0/256; маска = 0
+73×19: T GPU/CPU = 128/128; total = 1387/1387; white GPU/CPU = 660/660
+Несовпадения: Gaussian = 0; bins = 0/256; маска = 0
+PASS</code></pre>
+<p class="l04-result">На кадре 209×121 сверь порог 77 и 5491 белый пиксель. На отдельном тесте 73×19 — порог 128 и 660 белых пикселей. PASS означает совпадение сглаженного кадра, всех 256 счётчиков, порога и маски с CPU. Файлы out-gaussian.pgm и out-mask.pgm — результаты GPU для кадра с Ливси.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#synchronization-functions" target="_blank" rel="noopener">CUDA C++: __syncthreads и согласованное участие потоков блока</a></li><li><a href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#atomic-functions" target="_blank" rel="noopener">CUDA C++: atomicAdd для shared и global memory</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html#group__cudart__stream_1gad55b210296a2ad78e8f663a4036e7804" target="_blank" rel="noopener">CUDA Runtime: cudaStreamWaitEvent — зависимость между очередями</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1ga949aa42b30ae9e622f6ba0787129ff22" target="_blank" rel="noopener">CUDA Runtime: cudaEventSynchronize — готовность результата для CPU</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#group__cudart__memory_1ga8703e53d61b7f094ab74cfcde0ee0c63" target="_blank" rel="noopener">CUDA Runtime: cudaMemcpyAsync — перенос данных между CPU и GPU</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#verification" target="_blank" rel="noopener">NVIDIA: проверка CUDA-результатов независимым CPU-эталоном</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1gac9bd8aa1d0473f9b39460701d39a388a" target="_blank" rel="noopener">NVIDIA: cudaEventRecord() — помечаем готовность результата</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

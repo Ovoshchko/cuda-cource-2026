@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Копируем маску на CPU через две очереди · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Копируем маску на CPU через две очереди</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Копируем маску на CPU через две очереди</h1><p class="lead">Строим маску 2×4 на GPU и печатаем её на CPU. В одной очереди копия идёт следом за ядром. Когда очереди разные, cudaMemcpyAsync ставит копию в её очередь, но не связывает её с ядром. Событие задаёт порядок без ожидания ядра на CPU. Перед чтением маски CPU всё равно ждёт окончания копии.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Когда одной асинхронной копии недостаточно</h2>
+<div class="flow-figure"><div role="group" aria-labelledby="scheme-title">
+  <div class="l04-pair stream-events-compare">
+    <section aria-labelledby="stream-events-one">
+      <h3 id="stream-events-one">Одна очередь: порядок уже задан</h3>
+      <p class="stream-events-lane">
+        <code>compute</code> <span class="l04-cell">Ядро</span>
+        <span class="l04-wire" aria-hidden="true">→</span> <span class="l04-cell">Копия</span>
+      </p>
+      <p class="l04-caption">Копия на CPU начнётся после ядра. Прежде чем читать маску, CPU дождётся конца копии.</p>
+    </section>
+    <section aria-labelledby="stream-events-two">
+      <h3 id="stream-events-two">Две очереди: порядок надо задать</h3>
+      <p class="stream-events-lane"><code>compute</code> <span class="l04-cell">Ядро</span></p>
+      <p class="stream-events-gap"><span aria-hidden="true">×</span> Нет зависимости между очередями</p>
+      <p class="stream-events-lane"><code>copy</code> <span class="l04-cell">Копия на CPU</span></p>
+      <p class="l04-caption"><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#group__cudart__memory_1ga8703e53d61b7f094ab74cfcde0ee0c63" target="_blank" rel="external noopener" title="NVIDIA: cudaMemcpyAsync()"><code>cudaMemcpyAsync</code></a> ставит копию в <code>copy</code>. Без связи между очередями копия может начаться, пока ядро ещё пишет маску.</p>
+    </section>
+  </div>
+
+  <h3 class="stream-events-path-title">Добавляем связь через <code>mask_ready</code></h3>
+  <section class="l04-route" aria-labelledby="stream-events-compute">
+    <h4 id="stream-events-compute">GPU · очередь <code>compute</code></h4>
+    <ol class="l04-flow" role="list">
+      <li class="l04-stage">
+        <a class="l04-stage-label" href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#group__cudart__memory_1ga8703e53d61b7f094ab74cfcde0ee0c63" target="_blank" rel="external noopener" title="NVIDIA: cudaMemcpyAsync()">Загружаем яркости 2×4</a>
+        <pre class="l04-pixels" role="img" aria-label="Яркости: первая строка 20, 128, 220, 60; вторая 0, 127, 180, 90"> 20 128 220  60
+  0 127 180  90</pre>
+      </li>
+      <li class="l04-stage">
+        <span class="l04-stage-label">Ядро строит маску</span>
+        <p>Яркость ≥ 128 → 1, иначе 0. Результат в <code>device_mask</code>.</p>
+      </li>
+      <li class="l04-stage">
+        <a class="l04-stage-label" href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1gac9bd8aa1d0473f9b39460701d39a388a" target="_blank" rel="external noopener" title="NVIDIA: cudaEventRecord() — помечаем готовность результата">Отмечаем готовность маски GPU</a>
+        <code>mask_ready</code>
+      </li>
+    </ol>
+  </section>
+  <p class="l04-handoff"><span aria-hidden="true">↓</span> <code>mask_ready</code>: очередь <code>copy</code> ждёт окончания ядра</p>
+  <section class="l04-route" aria-labelledby="stream-events-copy">
+    <h4 id="stream-events-copy">GPU · очередь <code>copy</code></h4>
+    <ol class="l04-flow" role="list">
+      <li class="l04-stage" data-kind="wait">
+        <a class="l04-stage-label" href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html#group__cudart__stream_1gad55b210296a2ad78e8f663a4036e7804" target="_blank" rel="external noopener" title="NVIDIA: cudaStreamWaitEvent() — ожидание в очереди"><code>cudaStreamWaitEvent</code></a>
+        <p>CPU ставит ожидание в <code>copy</code> и продолжает работу.</p>
+      </li>
+      <li class="l04-stage">
+        <a class="l04-stage-label" href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#group__cudart__memory_1ga8703e53d61b7f094ab74cfcde0ee0c63" target="_blank" rel="external noopener" title="NVIDIA: cudaMemcpyAsync()">Копируем 8 байтов · GPU → CPU</a>
+        <p>Из <code>device_mask</code> в <code>host_mask</code>.</p>
+      </li>
+      <li class="l04-stage">
+        <a class="l04-stage-label" href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1gac9bd8aa1d0473f9b39460701d39a388a" target="_blank" rel="external noopener" title="NVIDIA: cudaEventRecord() — помечаем готовность результата">Отмечаем завершение копии</a>
+        <code>host_ready</code>
+      </li>
+    </ol>
+  </section>
+  <p class="l04-handoff"><span aria-hidden="true">↓</span> <code>host_ready</code>: CPU ждёт окончания копии</p>
+  <section class="l04-route" aria-labelledby="stream-events-cpu">
+    <h4 id="stream-events-cpu">CPU</h4>
+    <ol class="l04-flow" role="list">
+      <li class="l04-stage" data-kind="wait">
+        <a class="l04-stage-label" href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1ga949aa42b30ae9e622f6ba0787129ff22" target="_blank" rel="external noopener" title="NVIDIA: cudaEventSynchronize() — ожидание на CPU"><code>cudaEventSynchronize</code></a>
+        <p>После возврата можно читать <code>host_mask</code>.</p>
+      </li>
+      <li class="l04-stage" data-kind="out">
+        <span class="l04-stage-label">Читаем <code>host_mask</code> и печатаем</span>
+        <pre class="l04-pixels" role="img" aria-label="Маска: первая строка 0, 1, 1, 0; вторая 0, 0, 1, 0">.##.
+..#.</pre>
+        <p class="l04-caption"><code>#</code> — 1, <code>.</code> — 0</p>
+      </li>
+    </ol>
+  </section>
+  <p class="l04-caption">Стрелки показывают порядок, а не длительность. События не переносят байты маски — это делает копия GPU → CPU.</p>
+</div>
+<style>
+  .stream-events-compare { margin-bottom: clamp(24px, 3vw, 36px); }
+  .stream-events-compare > section { padding-top: 10px; border-top: 1px solid var(--line); }
+  .stream-events-compare h3, .stream-events-path-title { margin: 0 0 10px; font-size: 1.12rem; }
+  .stream-events-path-title ~ .l04-route > h4 { margin-top: 0; }
+  .stream-events-lane { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+  .stream-events-gap { margin-block: 3px; font-size: .9rem; font-weight: 700; }
+</style>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Два события: для очереди копирования и для CPU</h2>
+<div class="actions"><a href="stream-events.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>threshold_mask(brightness, mask, count, threshold)</code></dt><dd>Ядро из этого файла. Принимает два адреса на GPU, число пикселей и порог. Результат записывает в массив mask, а не возвращает.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>cudaStream_t, cudaEvent_t</code></dt><dd>Типы дескрипторов CUDA: первый — для очереди команд, второй — для события. compute и copy — очереди, mask_ready и host_ready — события.</dd></div><div><dt><code>cudaEventRecord(event, stream)</code></dt><dd>Связывает событие с работой, уже поставленной в указанную очередь. Сам вызов не ждёт окончания этой работы.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-6">Строка 6</a>: Сверь граничные яркости: 128 даёт 1, а 127 — 0. Записываем по одному байту маски на пиксель.</p><p><a href="#line-17">Строка 17</a>: Найди приёмник копии GPU → CPU: под host_mask выделяем закреплённую память, в отличие от обычного входного массива brightness.</p><p><a href="#line-19">Строка 19</a>: Сравни, как создаём compute и copy. Флаг cudaStreamNonBlocking отключает их неявную синхронизацию с legacy default stream. Связь между compute и copy для передачи маски задаём отдельно.</p><p><a href="#line-26">Строка 26</a>: Сравни очереди у загрузки яркостей и запуска ядра на строке 28: обе операции идут в compute, поэтому отдельное событие между ними не нужно.</p><p><a href="#line-31">Строка 31</a>: Посмотри, что стоит перед записью mask_ready: эта отметка относится к готовности маски на GPU, а не к её появлению на CPU.</p><p><a href="#line-34">Строка 34</a>: Сравни с ожиданием CPU ниже: здесь ждёт очередь copy. Её следующие команды не начнутся, пока compute не дойдёт до mask_ready.</p><p><a href="#line-35">Строка 35</a>: Проследи восемь байтов: эта команда копирует их из device_mask.data на GPU в закреплённый host_mask на CPU. Вызов ставит копию в очередь, а не ждёт, пока маска появится на CPU.</p><p><a href="#line-37">Строка 37</a>: Сравни с mask_ready: host_ready записываем в другой очереди, уже после копии на CPU.</p><p><a href="#line-40">Строка 40</a>: Сравни со строкой 34: там ждёт очередь copy, здесь — вызывающий поток CPU. Только после успешного ожидания читаем host_mask.</p><p><a href="#line-48">Строка 48</a>: Сверяем каждый скопированный байт с расчётом на CPU, а не только рисунок или количество единиц.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общий заголовок примеров." data-how="Из support.cuh берём check, DeviceBuffer и report; он же подключает CUDA Runtime." data-why="Управление очередями и событиями оставляем в самом листинге."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2"><span class="line-no" aria-hidden="true">2</span><span class="src"></span></span>
+<span class="source-line" id="line-3" data-what="Объявляем ядро, которое строит маску яркости." data-how="__global__ помечает функцию, которую здесь запускаем с CPU для выполнения на GPU. brightness и mask — адреса входа и выхода на GPU." data-why="Поток ядра читает яркость из одного массива и пишет результат в другой, не меняя исходник."><span class="line-no" aria-hidden="true">3</span><span class="src">__global__ void threshold_mask(const std::uint8_t* brightness, std::uint8_t* mask,</span></span>
+<span class="source-line" id="line-4" data-what="Задаём параметры ядра: число пикселей и порог." data-how="При запуске передаём count = 8 и threshold = 128 всем потокам." data-why="По count проверяем, лежит ли индекс в массиве, а по threshold решаем, какой байт записать."><span class="line-no" aria-hidden="true">4</span><span class="src">                               int count, int threshold) {</span></span>
+<span class="source-line" id="line-5" data-what="Находим индекс пикселя для потока GPU." data-how="Умножаем номер блока на его размер и прибавляем номер потока в блоке. Здесь блок один, поэтому i совпадает с threadIdx.x: от 0 до 7." data-why="Каждый поток пишет в свою ячейку маски, не перезаписывая чужой результат."><span class="line-no" aria-hidden="true">5</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line key" id="line-6" data-what="Записываем результат сравнения в маску." data-how="При i &lt; count записываем в mask[i] единицу, если brightness[i] &gt;= threshold, иначе ноль." data-why="Проверка i &lt; count защищает оба массива, если в запуске потоков больше, чем пикселей."><span class="line-no" aria-hidden="true">6</span><span class="src">    if (i &lt; count) mask[i] = brightness[i] &gt;= threshold;</span></span>
+<span class="source-line" id="line-7" data-what="Закрываем тело ядра." data-how="Здесь заканчивается код, который выполняет каждый поток GPU." data-why="Отметку готовности всей маски ставим отдельно, после запуска ядра."><span class="line-no" aria-hidden="true">7</span><span class="src">}</span></span>
+<span class="source-line" id="line-8"><span class="line-no" aria-hidden="true">8</span><span class="src"></span></span>
+<span class="source-line" id="line-9" data-what="Начинаем main на CPU." data-how="Отсюда создаём буферы и очереди, запускаем ядро и читаем результат." data-why="main не выполняется на GPU: работу туда отправляем отдельными вызовами."><span class="line-no" aria-hidden="true">9</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-10" data-what="Задаём форму маленького кадра." data-how="width = 4 — четыре столбца, height = 2 — две строки, count = width * height = 8." data-why="Все входные яркости и всю маску можно сверить вручную."><span class="line-no" aria-hidden="true">10</span><span class="src">    constexpr int width = 4, height = 2, count = width * height;</span></span>
+<span class="source-line" id="line-11" data-what="Задаём порог яркости." data-how="Сравнение использует threshold = 128 и знак &gt;=, поэтому граничное значение входит в маску." data-why="Пара 127 и 128 во входе проверяет, что границу не сдвинули."><span class="line-no" aria-hidden="true">11</span><span class="src">    constexpr int threshold = 128;</span></span>
+<span class="source-line" id="line-12" data-what="Храним исходные яркости на CPU." data-how="Кладём строки подряд: brightness[4] — первый пиксель второй строки, со значением 0. Массив не закреплён (не pinned)." data-why="Один и тот же вход отправляем GPU и используем для независимой проверки маски."><span class="line-no" aria-hidden="true">12</span><span class="src">    const std::uint8_t brightness[count] = {20, 128, 220, 60, 0, 127, 180, 90};</span></span>
+<span class="source-line" id="line-13" data-what="Выделяем на GPU два отдельных массива." data-how="Каждому DeviceBuffer&lt;std::uint8_t&gt; передаём число элементов, count = 8. Внутри cudaMalloc получает размер в байтах, здесь тоже 8." data-why="Ядро читает device_brightness и пишет в device_mask; выход не затирает вход."><span class="line-no" aria-hidden="true">13</span><span class="src">    DeviceBuffer&lt;std::uint8_t&gt; device_brightness(count), device_mask(count);</span></span>
+<span class="source-line" id="line-14"><span class="line-no" aria-hidden="true">14</span><span class="src"></span></span>
+<span class="source-line" id="line-15" data-what="Отмечаем подготовку приёмника результата." data-how="Две следующие строки заводят указатель и выделяют закреплённую память CPU." data-why="Это приёмник копии GPU → CPU, не один из буферов GPU выше."><span class="line-no" aria-hidden="true">15</span><span class="src comment">    // Pinned-память для асинхронной копии GPU → CPU.</span></span>
+<span class="source-line" id="line-16" data-what="Заводим указатель на будущий результат CPU." data-how="Пока адреса нет, host_mask равен nullptr; cudaMallocHost запишет в него адрес выделенного буфера." data-why="Через этот же указатель примем копию, а после ожидания прочитаем маску."><span class="line-no" aria-hidden="true">16</span><span class="src">    std::uint8_t* host_mask = nullptr;</span></span>
+<span class="source-line key" id="line-17" data-what="Выделяем закреплённый буфер на CPU." data-how="Передаём &amp;host_mask, чтобы cudaMallocHost записал туда адрес, и count * sizeof(*host_mask) — здесь восемь байтов." data-why="Страницы этого буфера не выгружаются в подкачку, и CUDA может копировать в него асинхронно. Читать буфер будем только после ожидания."><span class="line-no" aria-hidden="true">17</span><span class="src">    check(cudaMallocHost(&amp;host_mask, count * sizeof(*host_mask)));</span></span>
+<span class="source-line" id="line-18" data-what="Заводим два дескриптора очередей CUDA." data-how="Для загрузки и ядра используем compute, для выгрузки — copy. Здесь только объявляем переменные, очереди создаём ниже." data-why="Порядок внутри одной очереди не связывает другую автоматически: между ними поставим событие."><span class="line-no" aria-hidden="true">18</span><span class="src">    cudaStream_t compute, copy;</span></span>
+<span class="source-line key" id="line-19" data-what="Создаём очередь вычисления." data-how="cudaStreamCreateWithFlags записывает дескриптор в compute. С cudaStreamNonBlocking эта очередь не синхронизируется неявно с legacy default stream (обычной очередью по умолчанию в режиме legacy)." data-why="Флаг не связывает compute и copy и не обещает, что они будут работать параллельно."><span class="line-no" aria-hidden="true">19</span><span class="src">    check(cudaStreamCreateWithFlags(&amp;compute, cudaStreamNonBlocking));</span></span>
+<span class="source-line" id="line-20" data-what="Создаём отдельную очередь копирования." data-how="Передаём &amp;copy и тот же флаг cudaStreamNonBlocking, что и на строке 19." data-why="Без явного ожидания copy могла бы читать device_mask до завершения ядра."><span class="line-no" aria-hidden="true">20</span><span class="src">    check(cudaStreamCreateWithFlags(&amp;copy, cudaStreamNonBlocking));</span></span>
+<span class="source-line" id="line-21" data-what="Объявляем дескрипторы двух событий." data-how="mask_ready относится к маске на GPU, host_ready — к результату на CPU." data-why="Окончание ядра и готовность host_mask — разные границы."><span class="line-no" aria-hidden="true">21</span><span class="src">    cudaEvent_t mask_ready, host_ready;</span></span>
+<span class="source-line" id="line-22" data-what="Создаём событие готовности маски GPU." data-how="cudaEventCreateWithFlags записывает дескриптор в mask_ready; cudaEventDisableTiming отключает сбор временных меток." data-why="Нужна зависимость compute → copy, а не замер. Событие пока не записано в очередь."><span class="line-no" aria-hidden="true">22</span><span class="src">    check(cudaEventCreateWithFlags(&amp;mask_ready, cudaEventDisableTiming));</span></span>
+<span class="source-line" id="line-23" data-what="Создаём событие готовности результата CPU." data-how="host_ready также создаём с cudaEventDisableTiming; позже запишем его в copy после D2H." data-why="CPU будет ждать именно завершения переноса, а не только вычисления маски."><span class="line-no" aria-hidden="true">23</span><span class="src">    check(cudaEventCreateWithFlags(&amp;host_ready, cudaEventDisableTiming));</span></span>
+<span class="source-line" id="line-24"><span class="line-no" aria-hidden="true">24</span><span class="src"></span></span>
+<span class="source-line" id="line-25" data-what="Комментарий к первой части работы." data-how="В compute ставим загрузку яркостей, затем запуск ядра." data-why="Обе команды идут в одну очередь, поэтому отдельное событие между ними не нужно."><span class="line-no" aria-hidden="true">25</span><span class="src comment">    // compute: загрузить яркости, затем вычислить маску в той же очереди.</span></span>
+<span class="source-line key" id="line-26" data-what="Ставим загрузку яркостей в очередь." data-how="Первые три аргумента — куда, откуда и сколько: в device_brightness.data из массива brightness, sizeof(brightness) = 8 байтов." data-why="Вход не закреплён: несмотря на Async в имени, вызов может заставить CPU ждать. Порядок с ядром задаёт очередь, а не скорость возврата вызова."><span class="line-no" aria-hidden="true">26</span><span class="src">    check(cudaMemcpyAsync(device_brightness.data, brightness, sizeof(brightness),</span></span>
+<span class="source-line" id="line-27" data-what="Задаём направление и очередь входной копии." data-how="cudaMemcpyHostToDevice означает CPU → GPU. Последний аргумент compute выбирает очередь копии." data-why="Следом туда же ставим ядро, чтобы оно получило уже загруженные яркости."><span class="line-no" aria-hidden="true">27</span><span class="src">                          cudaMemcpyHostToDevice, compute));</span></span>
+<span class="source-line" id="line-28" data-what="Ставим запуск ядра в compute." data-how="В &lt;&lt;&lt;1, count, 0, compute&gt;&gt;&gt; задаём один блок из восьми потоков, 0 байтов динамической разделяемой памяти и очередь compute. Первый аргумент ядра — адрес входа на GPU." data-why="Восемь потоков покрывают восемь пикселей; яркости они читают после загрузки в этой же очереди."><span class="line-no" aria-hidden="true">28</span><span class="src">    threshold_mask&lt;&lt;&lt;1, count, 0, compute&gt;&gt;&gt;(device_brightness.data,</span></span>
+<span class="source-line" id="line-29" data-what="Передаём ядру выходной адрес, размер и порог." data-how="device_mask.data указывает на массив результата; count = 8 задаёт предел индекса, threshold = 128 — границу сравнения." data-why="Ядро пишет именно в тот буфер, из которого затем копируем маску на CPU."><span class="line-no" aria-hidden="true">29</span><span class="src">                                           device_mask.data, count, threshold);</span></span>
+<span class="source-line" id="line-30" data-what="Проверяем статус CUDA сразу после запуска ядра." data-how="cudaGetLastError возвращает и сбрасывает последнюю ошибку CUDA Runtime для вызывающего потока CPU; check печатает её и завершает программу при ошибке." data-why="Так можно заметить ошибку запуска, но успех здесь не означает, что ядро уже отработало без ошибок."><span class="line-no" aria-hidden="true">30</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line key" id="line-31" data-what="Ставим запись mask_ready после ядра в compute." data-how="cudaEventRecord связывает mask_ready с уже поставленной работой в compute. Вызов не ждёт её окончания на CPU." data-why="Когда событие завершится, маска на GPU будет готова к чтению очередью copy."><span class="line-no" aria-hidden="true">31</span><span class="src">    check(cudaEventRecord(mask_ready, compute));</span></span>
+<span class="source-line" id="line-32"><span class="line-no" aria-hidden="true">32</span><span class="src"></span></span>
+<span class="source-line" id="line-33" data-what="Комментарий к работе в очереди copy." data-how="Сначала ставим ожидание mask_ready, затем копию из device_mask в host_mask." data-why="Событие задаёт порядок; содержимое маски переносит отдельная операция копирования."><span class="line-no" aria-hidden="true">33</span><span class="src comment">    // copy ждёт маску. Копируются байты маски, а не событие.</span></span>
+<span class="source-line key" id="line-34" data-what="Ставим в copy ожидание готовности маски." data-how="Первый аргумент cudaStreamWaitEvent — какая очередь ждёт, второй — какое событие. 0 выбирает обычный режим ожидания." data-why="Задерживаем следующие команды copy, чтобы копия не прочитала device_mask раньше ядра. Вызывающий поток CPU завершения события здесь не ждёт."><span class="line-no" aria-hidden="true">34</span><span class="src">    check(cudaStreamWaitEvent(copy, mask_ready, 0));</span></span>
+<span class="source-line key" id="line-35" data-what="Задаём адреса и размер копии маски." data-how="Копируем в host_mask из device_mask.data. count * sizeof(*host_mask) — восемь байтов, по одному на пиксель." data-why="Событие задаёт порядок, но только эта команда переносит сами нули и единицы."><span class="line-no" aria-hidden="true">35</span><span class="src">    check(cudaMemcpyAsync(host_mask, device_mask.data, count * sizeof(*host_mask),</span></span>
+<span class="source-line" id="line-36" data-what="Задаём направление и очередь выходной копии." data-how="cudaMemcpyDeviceToHost означает GPU → CPU. Последний аргумент copy выбирает очередь с уже поставленным ожиданием mask_ready." data-why="Возврат асинхронного вызова не означает, что в закреплённом host_mask уже есть готовый результат."><span class="line-no" aria-hidden="true">36</span><span class="src">                          cudaMemcpyDeviceToHost, copy));</span></span>
+<span class="source-line key" id="line-37" data-what="Ставим запись host_ready после копии маски." data-how="В cudaEventRecord передаём copy, ту же очередь, в которой стоит копия в host_mask." data-why="Завершение host_ready означает, что перенос в host_mask закончен; одного mask_ready для этого недостаточно."><span class="line-no" aria-hidden="true">37</span><span class="src">    check(cudaEventRecord(host_ready, copy));</span></span>
+<span class="source-line" id="line-38"><span class="line-no" aria-hidden="true">38</span><span class="src"></span></span>
+<span class="source-line" id="line-39" data-what="Комментарий перед ожиданием на CPU." data-how="Следующий вызов ждёт событие, записанное после копии на CPU." data-why="До этого не читаем host_mask и не освобождаем память, которую ещё может использовать CUDA."><span class="line-no" aria-hidden="true">39</span><span class="src comment">    // CPU читает и освобождает буферы только после завершения D2H.</span></span>
+<span class="source-line key" id="line-40" data-what="Ждём завершения host_ready на CPU." data-how="cudaEventSynchronize не возвращает управление вызывающему потоку CPU до завершения события или ошибки. Статус проверяет check." data-why="После успеха читаем все восемь байтов host_mask. Ждём не всё устройство, а конкретное событие после копии."><span class="line-no" aria-hidden="true">40</span><span class="src">    check(cudaEventSynchronize(host_ready));</span></span>
+<span class="source-line" id="line-41" data-what="Печатаем форму входа и порог." data-how="height и width выводятся в этом порядке, 2×4; следом — условие &gt;= 128." data-why="Так перед выводом видно, как читать маску: две строки по четыре пикселя."><span class="line-no" aria-hidden="true">41</span><span class="src">    std::printf(&quot;Яркости %d×%d, порог &gt;= %d:\n&quot;, height, width, threshold);</span></span>
+<span class="source-line" id="line-42" data-what="Обходим исходные яркости для печати." data-how="i последовательно принимает значения 0…7 в массиве brightness на CPU." data-why="Показываем фактический вход программы рядом с результатом."><span class="line-no" aria-hidden="true">42</span><span class="src">    for (int i = 0; i &lt; count; ++i) {</span></span>
+<span class="source-line" id="line-43" data-what="Печатаем одну яркость и разделитель." data-how="%3u печатает unsigned(brightness[i]) в поле не уже трёх символов. После каждого четвёртого элемента ставим перевод строки, иначе пробел." data-why="Сохраняем форму 2×4, чтобы позиции входа и маски легко сопоставлялись."><span class="line-no" aria-hidden="true">43</span><span class="src">        std::printf(&quot;%3u%c&quot;, unsigned(brightness[i]), (i + 1) % width ? &#x27; &#x27; : &#x27;\n&#x27;);</span></span>
+<span class="source-line" id="line-44" data-what="Закрываем цикл печати яркостей." data-how="К этому месту напечатали четыре значения в каждой из двух строк." data-why="Дальше начинается отдельный блок вывода — маска."><span class="line-no" aria-hidden="true">44</span><span class="src">    }</span></span>
+<span class="source-line" id="line-45" data-what="Печатаем легенду маски." data-how="# соответствует яркости от порога и выше, точка — яркости ниже порога." data-why="Легенда говорит, как читать рисунок; верность байтов проверяем отдельно."><span class="line-no" aria-hidden="true">45</span><span class="src">    std::puts(&quot;Маска на CPU (# — яркость &gt;= порога, . — ниже):&quot;);</span></span>
+<span class="source-line" id="line-46" data-what="Заводим общий итог проверки." data-how="ok изначально равен true; любое несовпадение байта переведёт его в false." data-why="PASS получим только при совпадении всей маски, не одного выбранного пикселя."><span class="line-no" aria-hidden="true">46</span><span class="src">    bool ok = true;</span></span>
+<span class="source-line" id="line-47" data-what="Обходим каждый байт результата на CPU." data-how="Берём один и тот же i от 0 до 7 для скопированной маски и исходных яркостей." data-why="Так сверяем пиксели на тех же позициях и выводим их в том же порядке, что и вход."><span class="line-no" aria-hidden="true">47</span><span class="src">    for (int i = 0; i &lt; count; ++i) {</span></span>
+<span class="source-line key" id="line-48" data-what="Сверяем каждый скопированный байт с расчётом на CPU." data-how="Снова вычисляем brightness[i] &gt;= threshold, теперь на CPU, и сравниваем с host_mask[i]. При отличии ставим ok = false." data-why="Проверяем точные значения: ошибочный байт 2 при печати тоже выглядел бы как #."><span class="line-no" aria-hidden="true">48</span><span class="src">        if (host_mask[i] != (brightness[i] &gt;= threshold)) ok = false;</span></span>
+<span class="source-line" id="line-49" data-what="Печатаем символ по скопированному байту." data-how="Ненулевой host_mask[i] даёт #, нулевой — точку." data-why="Рисунок строим из скопированной маски, а не из ожидаемых значений."><span class="line-no" aria-hidden="true">49</span><span class="src">        std::putchar(host_mask[i] ? &#x27;#&#x27; : &#x27;.&#x27;);</span></span>
+<span class="source-line" id="line-50" data-what="Заканчиваем строку маски после четырёх пикселей." data-how="Условие (i + 1) % width == 0 срабатывает для i = 3 и i = 7." data-why="Получаем две строки, соответствующие форме входного кадра."><span class="line-no" aria-hidden="true">50</span><span class="src">        if ((i + 1) % width == 0) std::putchar(&#x27;\n&#x27;);</span></span>
+<span class="source-line" id="line-51" data-what="Закрываем цикл проверки и печати." data-how="К этому месту сверили и вывели все восемь байтов маски." data-why="host_mask больше не читаем; итог остался в ok."><span class="line-no" aria-hidden="true">51</span><span class="src">    }</span></span>
+<span class="source-line" id="line-52"><span class="line-no" aria-hidden="true">52</span><span class="src"></span></span>
+<span class="source-line" id="line-53" data-what="Освобождаем закреплённую память CPU." data-how="cudaFreeHost получает адрес host_mask, выделенный через cudaMallocHost." data-why="Делаем это после host_ready и после проверки: копия закончилась, а мы уже прочитали результат."><span class="line-no" aria-hidden="true">53</span><span class="src">    check(cudaFreeHost(host_mask));</span></span>
+<span class="source-line" id="line-54" data-what="Удаляем событие готовности результата на CPU." data-how="В cudaEventDestroy передаём host_ready, которого уже дождались на строке 40." data-why="Этот вызов освобождает событие, а не данные в host_mask."><span class="line-no" aria-hidden="true">54</span><span class="src">    check(cudaEventDestroy(host_ready));</span></span>
+<span class="source-line" id="line-55" data-what="Удаляем событие готовности маски на GPU." data-how="В cudaEventDestroy передаём mask_ready — событие, которого ждала copy." data-why="Копия уже завершилась, зависимость между очередями больше не нужна."><span class="line-no" aria-hidden="true">55</span><span class="src">    check(cudaEventDestroy(mask_ready));</span></span>
+<span class="source-line" id="line-56" data-what="Удаляем очередь копирования." data-how="В cudaStreamDestroy передаём copy после ожидания host_ready." data-why="Удаление очереди не заменяет ожидания: если в очереди ещё есть работа, вызов может вернуться до её завершения."><span class="line-no" aria-hidden="true">56</span><span class="src">    check(cudaStreamDestroy(copy));</span></span>
+<span class="source-line" id="line-57" data-what="Удаляем очередь вычисления." data-how="В cudaStreamDestroy передаём compute. К этому месту ядро уже закончило по цепочке mask_ready → копия → host_ready." data-why="Отдельного ожидания compute здесь не нужно."><span class="line-no" aria-hidden="true">57</span><span class="src">    check(cudaStreamDestroy(compute));</span></span>
+<span class="source-line" id="line-58" data-what="Печатаем итог и возвращаем код завершения main." data-how="report(ok) для true печатает PASS и даёт код успеха, для false — FAIL и код ошибки." data-why="Несовпадение видно и в выводе, и по коду завершения программы."><span class="line-no" aria-hidden="true">58</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-59" data-what="Закрываем main." data-how="При обычном выходе из main деструкторы обоих локальных DeviceBuffer вызывают cudaFree." data-why="К этому моменту копия завершилась и буферы GPU больше не нужны."><span class="line-no" aria-hidden="true">59</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь всю маску</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Яркости 2×4, порог &gt;= 128:
+ 20 128 220  60
+  0 127 180  90
+Маска на CPU (# — яркость &gt;= порога, . — ниже):
+.##.
+..#.
+PASS</code></pre>
+<p class="l04-result">Сверь строки «.##.» и «..#.»: яркость 128 входит в маску, а 127 — нет. PASS означает, что совпали все восемь скопированных байтов, а не только рисунок.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1ga949aa42b30ae9e622f6ba0787129ff22" target="_blank" rel="noopener">CUDA Runtime: cudaEventSynchronize — ожидание события на CPU</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__STREAM.html#group__cudart__stream_1gad55b210296a2ad78e8f663a4036e7804" target="_blank" rel="noopener">CUDA Runtime: cudaStreamWaitEvent — зависимость между очередями</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#group__cudart__memory_1ga8703e53d61b7f094ab74cfcde0ee0c63" target="_blank" rel="noopener">CUDA Runtime: cudaMemcpyAsync — асинхронное копирование данных</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__EVENT.html#group__cudart__event_1gac9bd8aa1d0473f9b39460701d39a388a" target="_blank" rel="noopener">NVIDIA: cudaEventRecord() — помечаем готовность результата</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

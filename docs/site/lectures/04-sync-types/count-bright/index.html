@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Считаем пересвеченные пиксели · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Считаем пересвеченные пиксели</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Считаем пересвеченные пиксели</h1><p class="lead">Посмотри, как несколько потоков обновляют один счётчик и почему его нужно обнулять перед каждым кадром.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Три пересвета → один счётчик</h2>
+<div class="flow-figure"><figure class="cb-figure" aria-labelledby="count-bright-caption">
+  <figcaption id="count-bright-caption">Считаем только пиксели ярче 240. Ровно 240 не считается.</figcaption>
+  <style>
+    .cb-figure { margin: 0; max-inline-size: 42rem; }
+    .cb-pixels { width: 100%; max-inline-size: 16rem; table-layout: fixed; border-spacing: 2px; border-collapse: separate; font: 1rem/1.2 var(--mono); }
+    .cb-pixels td { height: 48px; text-align: center; padding: 3px 0; }
+    .cb-pixels small { display: block; font-size: .75em; }
+    .cb-pixels td:focus-visible { outline: 3px solid var(--purple); outline-offset: 1px; }
+    .cb-merge { display: block; max-inline-size: 100%; height: auto; margin-inline: auto; }
+    .cb-counter { margin-block-start: 0; text-align: center; }
+    .cb-counter .l04-cell { min-inline-size: 6rem; padding: .25em .6em; }
+    .cb-counter strong { display: block; font-size: 1.6rem; }
+    .cb-secondary { margin-block-start: clamp(18px, 2.4vw, 32px); padding-block-start: 12px; border-block-start: 1px solid var(--line); }
+    .cb-secondary .l04-pair { max-inline-size: 30rem; align-items: center; margin-block-start: 8px; }
+    .cb-secondary .cb-pixels { max-inline-size: 12rem; }
+    .cb-secondary .cb-pixels td { height: 32px; }
+    .cb-figure .figure-note { margin-block-start: 12px; }
+  </style>
+  <div class="l04-flow">
+    <section class="l04-stage" aria-labelledby="cb-frame-one">
+      <h3 class="l04-stage-label" id="cb-frame-one">Кадр 1 · 4 × 3</h3>
+      <table class="cb-pixels" aria-describedby="cb-positions">
+        <caption class="sr-only">Яркости первого кадра по шкале от 0 до 255</caption>
+        <tbody>
+          <tr>
+            <td data-frame="1" data-index="0" data-pixel="20" tabindex="0" title="i = 0: 20, не выше 240" style="background: #141414; color: #fff">20</td>
+            <td data-frame="1" data-index="1" data-pixel="245" data-bright tabindex="0" title="i = 1: 245 выше 240, вклад +1" style="background: #f5f5f5; color: #181420">245 <small>i = 1</small></td>
+            <td data-frame="1" data-index="2" data-pixel="80" tabindex="0" title="i = 2: 80, не выше 240" style="background: #505050; color: #fff">80</td>
+            <td data-frame="1" data-index="3" data-pixel="100" tabindex="0" title="i = 3: 100, не выше 240" style="background: #646464; color: #fff">100</td>
+          </tr>
+          <tr>
+            <td data-frame="1" data-index="4" data-pixel="55" tabindex="0" title="i = 4: 55, не выше 240" style="background: #373737; color: #fff">55</td>
+            <td data-frame="1" data-index="5" data-pixel="120" tabindex="0" title="i = 5: 120, не выше 240" style="background: #787878; color: #000">120</td>
+            <td data-frame="1" data-index="6" data-pixel="250" data-bright tabindex="0" title="i = 6: 250 выше 240, вклад +1" style="background: #fafafa; color: #181420">250 <small>i = 6</small></td>
+            <td data-frame="1" data-index="7" data-pixel="12" tabindex="0" title="i = 7: 12, не выше 240" style="background: #0c0c0c; color: #fff">12</td>
+          </tr>
+          <tr>
+            <td data-frame="1" data-index="8" data-pixel="90" tabindex="0" title="i = 8: 90, не выше 240" style="background: #5a5a5a; color: #fff">90</td>
+            <td data-frame="1" data-index="9" data-pixel="251" data-bright tabindex="0" title="i = 9: 251 выше 240, вклад +1" style="background: #fbfbfb; color: #181420">251 <small>i = 9</small></td>
+            <td data-frame="1" data-index="10" data-pixel="130" tabindex="0" title="i = 10: 130, не выше 240" style="background: #828282; color: #000">130</td>
+            <td data-frame="1" data-index="11" data-pixel="240" tabindex="0" title="i = 11: 240 равно порогу, не считается" style="background: #f0f0f0; color: #181420">240</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="l04-caption" id="cb-positions">Обведены пересветы. Индексы идут с нуля по строкам.</p>
+    </section>
+    <section class="l04-stage" data-kind="out" aria-labelledby="cb-count-title">
+      <h3 class="l04-stage-label" id="cb-count-title">Три прибавки через <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomicadd" target="_blank" rel="external noopener" title="NVIDIA: atomicAdd()"><code>atomicAdd</code></a></h3>
+      <svg class="cb-merge" width="216" height="102" viewBox="0 0 216 102" role="img" aria-labelledby="cb-merge-title" aria-describedby="cb-merge-desc">
+        <title id="cb-merge-title">Три атомарные прибавки в один счётчик GPU</title>
+        <desc id="cb-merge-desc">Потоки с индексами 1, 6 и 9 прибавляют по единице к одному счётчику. Он обнулён перед запуском и равен 3 после всех прибавок. Стрелки указывают адрес, а не порядок потоков.</desc>
+        <defs>
+          <marker id="cb-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+            <path d="M 0 0 L 8 4 L 0 8 Z" fill="currentColor"></path>
+          </marker>
+        </defs>
+        <g text-anchor="middle" fill="currentColor" font-size="16" font-family="system-ui, sans-serif">
+          <g data-addend="1"><text x="36" y="18">i = 1</text> <text x="36" y="42" font-weight="700">+1</text><path d="M 36 50 L 73 97" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#cb-arrow)"></path></g>
+          <g data-addend="6"><text x="108" y="18">i = 6</text> <text x="108" y="42" font-weight="700">+1</text><path d="M 108 50 V 97" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#cb-arrow)"></path></g>
+          <g data-addend="9"><text x="180" y="18">i = 9</text> <text x="180" y="42" font-weight="700">+1</text><path d="M 180 50 L 143 97" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#cb-arrow)"></path></g>
+        </g>
+      </svg>
+      <div class="cb-counter"><span class="l04-cell" data-focus>Счётчик GPU<strong>0 → 3</strong><small>сброс → итог</small></span></div>
+      <p class="l04-caption">Атомик нужен, чтобы ни одна прибавка не потерялась. <a href="../tensor-fences/index.html#atomic-fence-guide" target="_blank" rel="noopener">Полный разбор атомиков и fence</a>.</p>
+    </section>
+  </div>
+  <section class="cb-secondary" aria-labelledby="cb-frame-two">
+    <h3 id="cb-frame-two">Кадр 2 · без пересвета</h3>
+    <div class="l04-pair">
+      <table class="cb-pixels">
+        <caption class="sr-only">Яркости второго кадра: на позициях 1, 6 и 9 теперь 240</caption>
+        <tbody>
+          <tr>
+            <td data-frame="2" data-index="0" data-pixel="20" style="background: #141414; color: #fff">20</td>
+            <td data-frame="2" data-index="1" data-pixel="240" style="background: #f0f0f0; color: #181420">240</td>
+            <td data-frame="2" data-index="2" data-pixel="80" style="background: #505050; color: #fff">80</td>
+            <td data-frame="2" data-index="3" data-pixel="100" style="background: #646464; color: #fff">100</td>
+          </tr>
+          <tr>
+            <td data-frame="2" data-index="4" data-pixel="55" style="background: #373737; color: #fff">55</td>
+            <td data-frame="2" data-index="5" data-pixel="120" style="background: #787878; color: #000">120</td>
+            <td data-frame="2" data-index="6" data-pixel="240" style="background: #f0f0f0; color: #181420">240</td>
+            <td data-frame="2" data-index="7" data-pixel="12" style="background: #0c0c0c; color: #fff">12</td>
+          </tr>
+          <tr>
+            <td data-frame="2" data-index="8" data-pixel="90" style="background: #5a5a5a; color: #fff">90</td>
+            <td data-frame="2" data-index="9" data-pixel="240" style="background: #f0f0f0; color: #181420">240</td>
+            <td data-frame="2" data-index="10" data-pixel="130" style="background: #828282; color: #000">130</td>
+            <td data-frame="2" data-index="11" data-pixel="240" style="background: #f0f0f0; color: #181420">240</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#_CPPv410cudaMemsetPvi6size_t" target="_blank" rel="external noopener" title="NVIDIA: cudaMemset()">Снова обнуляем счётчик.</a><br>Прибавок нет → <strong>итог 0</strong>.</p>
+    </div>
+  </section>
+  <p class="figure-note">А если нужен не счётчик, а один из подходящих индексов? <a href="../find-bright/index.html" target="_blank" rel="noopener">Посмотри пример с <code>atomicCAS</code>.</a></p>
+</figure>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Код: одна атомарная прибавка и два кадра</h2>
+<div class="actions"><a href="count-bright.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается. upload(ptr) переносит n элементов с CPU в буфер GPU. download(ptr) переносит n элементов из буфера GPU по адресу ptr на CPU. После возврата данные можно читать.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>count_bright</code></dt><dd>Ядро получает адрес плоского кадра на GPU, число пикселей и порог. Результат накапливаем в одном int по переданному адресу bright_count.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>atomicAdd(addr, value)</code></dt><dd>Атомарно прибавляет value к числу по адресу addr и возвращает прежнее число. Гарантия относится к обновлению этой ячейки потоками одного GPU, а не к их общему завершению.</dd></div><div><dt><code>cudaMemset(ptr, byte, bytes)</code></dt><dd>Заполняет bytes байтов памяти на GPU значением byte, начиная с ptr. Размер задаём в байтах, а не в элементах.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-14">Строка 14</a>: Найди яркости 245, 250 и 251: при построчной нумерации с нуля это позиции 1, 6 и 9. Последний пиксель равен 240 и не подходит.</p><p><a href="#line-6">Строка 6</a>: Найди две проверки перед atomicAdd. Первая отсекает потоки, которым не досталось пикселя, вторая — яркости не выше порога. У трёх потоков на схеме разные индексы, но адрес счётчика один.</p><p><a href="#line-23">Строка 23</a>: Найди сброс внутри цикла по кадрам. Во втором кадре нет пересветов, значит, потокам нечего прибавить. Без повторного сброса в счётчике осталась бы тройка.</p><p><a href="#line-28">Строка 28</a>: Сравни с запуском ядра на строке 24: там ставим работу в очередь, а после возврата из download на CPU уже можно читать итог всех прибавок.</p><p><a href="#line-38">Строка 38</a>: Проследи, откуда взялись оба числа: gpu_count пришёл с GPU, cpu_count посчитан по исходным яркостям в цикле выше. Несовпадение в любом кадре даёт общий FAIL.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общий заголовок." data-how="Из support.cuh берём DeviceBuffer, check и report. Заголовок также подключает CUDA Runtime и стандартные заголовки для типов и печати." data-why="Повторяющуюся работу с памятью выносим за листинг, но сброс счётчика, атомарную операцию и проверку оставляем видимыми."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2"><span class="line-no" aria-hidden="true">2</span><span class="src"></span></span>
+<span class="source-line" id="line-3" data-what="Объявляем ядро подсчёта пересвеченных пикселей." data-how="Квалификатор __global__ помечает функцию как ядро: запускаем её из main на CPU, а тело выполняют потоки GPU. pixels указывает на байты яркости, count задаёт число пикселей, threshold — порог." data-why="Ядру достаточно плоского массива и его длины: координаты строки и столбца для сравнения с порогом не нужны."><span class="line-no" aria-hidden="true">3</span><span class="src">__global__ void count_bright(const std::uint8_t* pixels, int count, int threshold,</span></span>
+<span class="source-line" id="line-4" data-what="Объявляем параметр для адреса счётчика." data-how="В bright_count передаём d_count.data — адрес одного int в глобальной памяти GPU. Все потоки этого запуска получают один и тот же адрес." data-why="Так потоки сразу складывают свои прибавки в общий результат, без отдельного массива вкладов."><span class="line-no" aria-hidden="true">4</span><span class="src">                             int* bright_count) {</span></span>
+<span class="source-line" id="line-5" data-what="Вычисляем линейный индекс потока." data-how="Умножаем номер блока на размер блока и добавляем номер потока в блоке. При одном блоке i совпадает с threadIdx.x и принимает значения 0…31." data-why="Для i в границах кадра индекс потока становится индексом пикселя: например, i = 6 — третий столбец второй строки, яркость 250 в первом кадре."><span class="line-no" aria-hidden="true">5</span><span class="src">    const int i = blockIdx.x * blockDim.x + threadIdx.x;</span></span>
+<span class="source-line key" id="line-6" data-what="Прибавляем единицу к общему счётчику за пиксель выше порога." data-how="Если i &gt;= count, правая часть &amp;&amp; не вычисляется: за пределами кадра ничего не читаем. Если обе проверки пройдены, atomicAdd читает счётчик, прибавляет 1 и записывает сумму как одну атомарную операцию." data-why="С обычным ++ два потока могли бы прочитать одно и то же число и записать одинаковый результат: одна прибавка пропала бы."><span class="line-no" aria-hidden="true">6</span><span class="src">    if (i &lt; count &amp;&amp; pixels[i] &gt; threshold) atomicAdd(bright_count, 1);</span></span>
+<span class="source-line" id="line-7"><span class="line-no" aria-hidden="true">7</span><span class="src">}</span></span>
+<span class="source-line" id="line-8"><span class="line-no" aria-hidden="true">8</span><span class="src"></span></span>
+<span class="source-line" id="line-9" data-what="Объявляем main — точку входа программы на CPU." data-how="В main готовим входы и управляем запусками; попиксельная работа на GPU описана в ядре выше." data-why="Здесь же после каждого запуска забираем результат и сверяем его на CPU."><span class="line-no" aria-hidden="true">9</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-10" data-what="Задаём размер учебного фрагмента." data-how="width = 4 — четыре столбца, height = 3 — три строки; count = width * height даёт 12 пикселей." data-why="Для ядра достаточно count, а width нужен при печати, чтобы после каждых четырёх яркостей начинать новую строку."><span class="line-no" aria-hidden="true">10</span><span class="src">    constexpr int width = 4, height = 3, count = width * height;</span></span>
+<span class="source-line" id="line-11" data-what="Фиксируем порог для обоих кадров." data-how="threshold равен 240 и передаётся в ядро без изменения. И GPU, и CPU сравнивают яркость строго через &gt;." data-why="Яркость 240 не считается пересветом. Меняем вход второго теста, а не правило подсчёта."><span class="line-no" aria-hidden="true">11</span><span class="src">    constexpr int threshold = 240;</span></span>
+<span class="source-line" id="line-12"><span class="line-no" aria-hidden="true">12</span><span class="src comment">    // Во втором кадре меняем только три пересвеченных пикселя.</span></span>
+<span class="source-line" id="line-13" data-what="Храним два входных кадра на CPU." data-how="Первый индекс frames выбирает кадр, второй — пиксель в нём. В каждом кадре 12 значений по одному байту: по четыре из верхней, средней и нижней строки." data-why="Один кадр лежит подряд, поэтому его можно передать в upload одним массивом."><span class="line-no" aria-hidden="true">13</span><span class="src">    const std::uint8_t frames[2][count] = {</span></span>
+<span class="source-line key" id="line-14" data-what="Задаём первый кадр с тремя пересветами." data-how="Из всех яркостей в этой строке выше порога только 245, 250 и 251." data-why="По этому кадру видно, работает ли накопление: если ядро пропустит хотя бы одну прибавку, тройка не получится."><span class="line-no" aria-hidden="true">14</span><span class="src">        {20, 245, 80, 100, 55, 120, 250, 12, 90, 251, 130, 240},</span></span>
+<span class="source-line" id="line-15" data-what="Задаём кадр без пересветов." data-how="От первого кадра отличаются только позиции 1, 6 и 9: вместо 245, 250 и 251 теперь 240. Все 12 яркостей не выше прежнего порога." data-why="Замена &gt; на &gt;= дала бы здесь 4 вместо 0: четыре пикселя имеют яркость ровно 240."><span class="line-no" aria-hidden="true">15</span><span class="src">        {20, 240, 80, 100, 55, 120, 240, 12, 90, 240, 130, 240}</span></span>
+<span class="source-line" id="line-16"><span class="line-no" aria-hidden="true">16</span><span class="src">    };</span></span>
+<span class="source-line" id="line-17" data-what="Выделяем на GPU место для одного кадра." data-how="В DeviceBuffer&lt;std::uint8_t&gt; передаём число элементов count. Помощник умножает его на размер элемента: для 12 яркостей cudaMalloc выделяет 12 байтов." data-why="Один буфер переиспользуем для обоих кадров."><span class="line-no" aria-hidden="true">17</span><span class="src">    DeviceBuffer&lt;std::uint8_t&gt; d_pixels(count);</span></span>
+<span class="source-line" id="line-18" data-what="Выделяем на GPU место для одного счётчика." data-how="DeviceBuffer&lt;int&gt;(1) резервирует место для одного int на GPU и не обнуляет его." data-why="Переиспользуем этот счётчик для обоих кадров, но перед каждым отдельно выставляем ноль."><span class="line-no" aria-hidden="true">18</span><span class="src">    DeviceBuffer&lt;int&gt; d_count(1);</span></span>
+<span class="source-line" id="line-19" data-what="Готовим общий признак успешной проверки." data-how="ok начинается с true; при несовпадении любого из двух результатов станет false и не восстановится." data-why="Успех второго кадра не должен скрыть ошибку первого."><span class="line-no" aria-hidden="true">19</span><span class="src">    bool ok = true;</span></span>
+<span class="source-line" id="line-20" data-what="Обрабатываем два кадра по очереди." data-how="frame принимает значения 0 и 1 и выбирает кадр в frames. Обе итерации используют те же буферы d_pixels и d_count." data-why="Проверка находится внутри цикла, поэтому успеваем сверить результат каждого кадра до перехода к следующему."><span class="line-no" aria-hidden="true">20</span><span class="src">    for (int frame = 0; frame &lt; 2; ++frame) {</span></span>
+<span class="source-line" id="line-21" data-what="Загружаем текущий кадр в память GPU." data-how="upload берёт адрес начала frames[frame] на CPU и вызывает cudaMemcpy с направлением cudaMemcpyHostToDevice: переносим 12 байтов в d_pixels." data-why="Новый кадр заменяет предыдущий целиком, включая три изменённые яркости."><span class="line-no" aria-hidden="true">21</span><span class="src">        d_pixels.upload(frames[frame]);</span></span>
+<span class="source-line" id="line-22"><span class="line-no" aria-hidden="true">22</span><span class="src comment">        // Сбрасываем общий GPU-счётчик перед каждым кадром, в том числе пустым.</span></span>
+<span class="source-line key" id="line-23" data-what="Обнуляем GPU-счётчик для текущего кадра." data-how="Передаём в cudaMemset адрес d_count.data, нулевое значение для каждого байта и длину sizeof(int) в байтах. Так обнуляем весь int." data-why="CPU не нужно ждать окончания сброса, чтобы запустить ядро: обе команды идут в одной очереди CUDA по умолчанию, и ядро выполнится после сброса."><span class="line-no" aria-hidden="true">23</span><span class="src">        check(cudaMemset(d_count.data, 0, sizeof(int)));</span></span>
+<span class="source-line" id="line-24" data-what="Запускаем ядро для текущего кадра." data-how="В &lt;&lt;&lt;1, 32&gt;&gt;&gt; задаём один блок из 32 потоков. d_pixels.data — адрес входа, count — число пикселей, threshold — порог, d_count.data — адрес счётчика." data-why="Потоков больше, чем пикселей. На строке 6 проверка i &lt; count не даёт потокам 12…31 читать за границей кадра."><span class="line-no" aria-hidden="true">24</span><span class="src">        count_bright&lt;&lt;&lt;1, 32&gt;&gt;&gt;(d_pixels.data, count, threshold, d_count.data);</span></span>
+<span class="source-line" id="line-25" data-what="Считываем статус ошибки CUDA после запуска." data-how="cudaGetLastError возвращает и сбрасывает последний статус ошибки. Если это не cudaSuccess, check печатает сообщение в stderr и завершает программу с кодом ошибки." data-why="Так замечаем ошибку запуска рядом с вызовом ядра. Успешный статус не означает, что ядро уже отработало: этот вызов его не ждёт."><span class="line-no" aria-hidden="true">25</span><span class="src">        check(cudaGetLastError());</span></span>
+<span class="source-line" id="line-26" data-what="Готовим переменную CPU для ответа GPU." data-how="Присваиваем gpu_count начальное значение −1; на строке 28 передадим её адрес для записи результата." data-why="Начальное значение легко отличить от ответа: число пересветов не бывает отрицательным."><span class="line-no" aria-hidden="true">26</span><span class="src">        int gpu_count = -1;</span></span>
+<span class="source-line" id="line-27"><span class="line-no" aria-hidden="true">27</span><span class="src comment">        // Синхронная копия ждёт ядро перед CPU-проверкой.</span></span>
+<span class="source-line key" id="line-28" data-what="Копируем счётчик с GPU на CPU." data-how="download(&amp;gpu_count) вызывает cudaMemcpy с направлением cudaMemcpyDeviceToHost. В этом примере синхронная копия одного int идёт после ядра в очереди по умолчанию и возвращается, когда gpu_count уже записан." data-why="Для CPU-проверки нужен итог всех прибавок, а не промежуточное значение счётчика."><span class="line-no" aria-hidden="true">28</span><span class="src">        d_count.download(&amp;gpu_count);</span></span>
+<span class="source-line" id="line-29"><span class="line-no" aria-hidden="true">29</span><span class="src"></span></span>
+<span class="source-line" id="line-30" data-what="Начинаем независимый CPU-подсчёт с нуля." data-how="cpu_count — отдельная переменная на CPU, создаваемая заново на каждой итерации по кадрам." data-why="Ожидаемый результат вычисляем по входным данным, а не копируем из ответа GPU и не задаём константой."><span class="line-no" aria-hidden="true">30</span><span class="src">        int cpu_count = 0;</span></span>
+<span class="source-line" id="line-31" data-what="Печатаем номер и размеры текущего кадра." data-how="frame + 1 даёт номера 1 и 2; width и height выводятся как 4×3." data-why="В сохранённом выводе легко отличить кадр с тремя пересветами от кадра без них."><span class="line-no" aria-hidden="true">31</span><span class="src">        std::printf(&quot;Кадр %d (%d×%d):\n&quot;, frame + 1, width, height);</span></span>
+<span class="source-line" id="line-32" data-what="Обходим все пиксели текущего кадра на CPU." data-how="i идёт от 0 до count - 1, то есть от 0 до 11. На каждом шаге считаем вклад и печатаем исходную яркость." data-why="Проверяем целый кадр, включая последний пиксель с яркостью ровно 240."><span class="line-no" aria-hidden="true">32</span><span class="src">        for (int i = 0; i &lt; count; ++i) {</span></span>
+<span class="source-line" id="line-33" data-what="Считаем пересветы независимо на CPU." data-how="frames[frame][i] &gt; threshold даёт true или false; при сложении это 1 или 0. В первом кадре добавляем единицу трижды, во втором — ни разу." data-why="Сравнение использует то же строгое правило выше 240 и позволяет проверить результат GPU по исходному кадру."><span class="line-no" aria-hidden="true">33</span><span class="src">            cpu_count += frames[frame][i] &gt; threshold;</span></span>
+<span class="source-line" id="line-34" data-what="Печатаем яркости строками по четыре." data-how="Приводим яркость к unsigned int для %u. Если (i + 1) % width равно нулю, печатаем перевод строки, иначе — пробел." data-why="После i = 3, 7 и 11 заканчиваем строку, как на схеме кадра 4×3."><span class="line-no" aria-hidden="true">34</span><span class="src">            std::printf(&quot;%3u%c&quot;, unsigned(frames[frame][i]), (i + 1) % width ? &#x27; &#x27; : &#x27;\n&#x27;);</span></span>
+<span class="source-line" id="line-35"><span class="line-no" aria-hidden="true">35</span><span class="src">        }</span></span>
+<span class="source-line" id="line-36" data-what="Задаём формат строки с результатами." data-how="Три %d подставляют аргументы со следующей строки: порог, GPU-счётчик, CPU-счётчик. Слово «выше» соответствует строгому &gt; в подсчёте." data-why="По двум числам рядом видно, в каком кадре разошлись ответы, даже если в конце будет только один общий FAIL."><span class="line-no" aria-hidden="true">36</span><span class="src">        std::printf(&quot;Пикселей выше %d: GPU = %d, CPU = %d\n&quot;,</span></span>
+<span class="source-line" id="line-37"><span class="line-no" aria-hidden="true">37</span><span class="src">                    threshold, gpu_count, cpu_count);</span></span>
+<span class="source-line key" id="line-38" data-what="Сравниваем GPU-счётчик с независимым подсчётом на CPU." data-how="Если gpu_count != cpu_count, ставим ok = false. Удачная проверка следующего кадра уже не вернёт ok в true." data-why="Для общего PASS нужны оба совпадения: одного успешного кадра недостаточно."><span class="line-no" aria-hidden="true">38</span><span class="src">        if (gpu_count != cpu_count) ok = false;</span></span>
+<span class="source-line" id="line-39"><span class="line-no" aria-hidden="true">39</span><span class="src">    }</span></span>
+<span class="source-line" id="line-40" data-what="Возвращаем итог обеих проверок из main." data-how="report(ok) печатает PASS и возвращает код успеха при true, иначе печатает FAIL и возвращает код ошибки." data-why="Из оболочки можно проверить итог по коду завершения, не разбирая напечатанные числа."><span class="line-no" aria-hidden="true">40</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-41"><span class="line-no" aria-hidden="true">41</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь GPU с CPU для обоих кадров</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>Кадр 1 (4×3):
+ 20 245  80 100
+ 55 120 250  12
+ 90 251 130 240
+Пикселей выше 240: GPU = 3, CPU = 3
+Кадр 2 (4×3):
+ 20 240  80 100
+ 55 120 240  12
+ 90 240 130 240
+Пикселей выше 240: GPU = 0, CPU = 0
+PASS</code></pre>
+<p class="l04-result">Сверь результаты: в первом кадре GPU = CPU = 3, во втором GPU = CPU = 0. PASS означает, что оба результата GPU совпали с независимым подсчётом на CPU. Несовпадение даёт FAIL и код ошибки. Скорость здесь не измеряем.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomicadd" target="_blank" rel="noopener">NVIDIA: atomicAdd — атомарное чтение, сложение и запись одного значения</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#atomic-functions" target="_blank" rel="noopener">NVIDIA: область действия атомарных операций; почему атомарная прибавка не является барьером</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#_CPPv410cudaMemsetPvi6size_t" target="_blank" rel="noopener">CUDA Runtime: cudaMemset — сброс GPU-счётчика перед запуском</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html#_CPPv410cudaMemcpyPvPKv6size_t14cudaMemcpyKind" target="_blank" rel="noopener">CUDA Runtime: cudaMemcpy — копирование кадра и результата</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

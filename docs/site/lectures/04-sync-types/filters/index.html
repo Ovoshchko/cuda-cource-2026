@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Фильтры по шагам · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+<link rel="stylesheet" href="filters.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Фильтры по шагам</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Фильтры"><a href="#gaussian">Гаусс</a><a href="#sobel">Собель</a><a href="#otsu">Оцу</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04 / Визуальный разбор</p>
+<h1>Фильтры по шагам</h1>
+<p class="lead">Что читаем, как получаем число и куда его записываем? У Гаусса и Собеля сдвигаем окно на соседний пиксель. У Оцу считаем яркости всего кадра, выбираем порог и только потом строим маску.</p>
+<p class="filter-caption">Шаги показывают ход разбора, а не порядок работы потоков GPU.</p></header>
+<section id="gaussian" class="filter-section" aria-labelledby="gaussian-title">
+  <h2 id="gaussian-title">Гаусс: как окно даёт один пиксель</h2>
+  <p>Подчёркнутая клетка — центр окна 3×3. Нажми «Дальше» и проследи за пикселем с яркостью 250.</p>
+  <div class="filter-view filter-wide-window" data-filter-view data-step="1">
+    <div class="filter-controls" data-filter-controls role="group" aria-label="Шаги разбора: Гаусс" hidden>
+  <button type="button" data-filter-prev aria-disabled="true">Назад</button>
+  <label class="filter-scrubber">
+    <span>Шаг <span data-filter-count role="status">1 из 3</span></span>
+    <input type="range" min="1" max="3" step="1" value="1" data-filter-range aria-label="Шаг разбора: Гаусс">
+  </label>
+  <button type="button" data-filter-next>Дальше</button>
+</div>
+    <div class="filter-scene">
+      <div class="filter-panel" data-filter-input>
+        <h3>Вход</h3>
+        <div class="filter-raster">
+          <table class="filter-matrix filter-pixels" aria-label="Исходные яркости по строкам y и столбцам x">
+            <thead><tr><th>y/x</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">0</th><td>10</td><td>10</td><td>10</td><td>10</td><td>10</td></tr>
+              <tr><th scope="row">1</th><td>10</td><td class="filter-center-a" data-gaussian-probe><strong>250</strong></td><td class="filter-center-b">10</td><td class="filter-center-c">10</td><td>10</td></tr>
+              <tr><th scope="row">2</th><td>10</td><td>10</td><td>10</td><td>10</td><td>10</td></tr>
+            </tbody>
+          </table>
+          <span class="filter-window-outline" aria-hidden="true"></span>
+        </div>
+        <p class="filter-caption">Центр окна:
+          <strong data-filter-show="1">A (1, 1)</strong><strong data-filter-show="2" hidden>B (2, 1)</strong><strong data-filter-show="3" hidden>C (3, 1)</strong>.
+        </p>
+        <figure class="gaussian-kernel">
+          <figcaption id="gaussian-kernel-title"><strong>Ядро Гаусса 3×3</strong> · до деления на&nbsp;16</figcaption>
+          <table class="filter-matrix gaussian-kernel-map" aria-labelledby="gaussian-kernel-title" aria-describedby="gaussian-kernel-note gaussian-kernel-probe">
+            <tbody>
+              <tr><td>1</td><td>2</td><td>1</td></tr>
+              <tr><td data-gaussian-weight-step="2">2</td><td data-gaussian-weight-step="1">4</td><td>2</td></tr>
+              <tr><td>1</td><td>2</td><td>1</td></tr>
+            </tbody>
+          </table>
+          <p class="filter-caption" id="gaussian-kernel-note">Рамка отмечает вес для исходного пикселя 250.</p>
+          <p class="filter-caption" id="gaussian-kernel-probe">
+            <span data-filter-show="1">250 в центре окна: вес <strong>4</strong>.</span>
+            <span data-filter-show="2" hidden">Тот же 250 слева в окне: вес <strong>2</strong>.</span>
+            <span data-filter-show="3" hidden">250 за окном: не участвует в расчёте.</span>
+          </p>
+        </figure>
+      </div>
+
+      <div class="filter-panel" data-filter-formula>
+        <div class="gaussian-calc-heading">
+          <h3>Расчёт для <span data-filter-show="1">A (1, 1)</span><span data-filter-show="2" hidden>B (2, 1)</span><span data-filter-show="3" hidden>C (3, 1)</span></h3>
+          <button type="button" data-gaussian-replay hidden>Показать расчёт</button>
+        </div>
+        <table class="gaussian-map" aria-label="Попарные произведения яркостей окна и весов ядра">
+          <colgroup><col class="gaussian-row-label"></colgroup>
+          <colgroup span="3"></colgroup>
+          <colgroup><col class="gaussian-arrow-column"></colgroup>
+          <colgroup><col class="gaussian-sum-column"></colgroup>
+          <thead>
+            <tr>
+              <th scope="col"><var>y</var></th><th scope="colgroup" colspan="3" data-gaussian-phase="products">1. Яркость × вес ядра</th><td></td>
+              <th scope="col" data-gaussian-phase="sums">Сумма строки</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">0</th>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel>10</span><span class="gaussian-weight">×<b data-gaussian-coefficient>1</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product>10</b></span>
+              </td>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel>10</span><span class="gaussian-weight">×<b data-gaussian-coefficient>2</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product>20</b></span>
+              </td>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel>10</span><span class="gaussian-weight">×<b data-gaussian-coefficient>1</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product>10</b></span>
+              </td>
+              <td class="gaussian-row-arrow" aria-hidden="true"><span class="filter-arrow"></span></td>
+              <td data-gaussian-row-sum><span class="gaussian-value" data-gaussian-sum-value>40</span></td>
+            </tr>
+            <tr>
+              <th scope="row">1</th>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel><span data-filter-show="1 3">10</span><span data-filter-show="2" hidden>250</span></span><span class="gaussian-weight">×<b data-gaussian-coefficient>2</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product><span data-filter-show="1 3">20</span><span data-filter-show="2" hidden>500</span></b></span>
+              </td>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel><span data-filter-show="1">250</span><span data-filter-show="2 3" hidden>10</span></span><span class="gaussian-weight">×<b data-gaussian-coefficient>4</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product><span data-filter-show="1">1000</span><span data-filter-show="2 3" hidden>40</span></b></span>
+              </td>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel>10</span><span class="gaussian-weight">×<b data-gaussian-coefficient>2</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product>20</b></span>
+              </td>
+              <td class="gaussian-row-arrow" aria-hidden="true"><span class="filter-arrow"></span></td>
+              <td data-gaussian-row-sum><span class="gaussian-value" data-gaussian-sum-value><span data-filter-show="1">1040</span><span data-filter-show="2" hidden>560</span><span data-filter-show="3" hidden>80</span></span></td>
+            </tr>
+            <tr>
+              <th scope="row">2</th>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel>10</span><span class="gaussian-weight">×<b data-gaussian-coefficient>1</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product>10</b></span>
+              </td>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel>10</span><span class="gaussian-weight">×<b data-gaussian-coefficient>2</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product>20</b></span>
+              </td>
+              <td class="gaussian-term">
+                <span data-gaussian-pixel>10</span><span class="gaussian-weight">×<b data-gaussian-coefficient>1</b></span>
+                <span class="gaussian-product">= <b data-gaussian-product>10</b></span>
+              </td>
+              <td class="gaussian-row-arrow" aria-hidden="true"><span class="filter-arrow"></span></td>
+              <td data-gaussian-row-sum><span class="gaussian-value" data-gaussian-sum-value>40</span></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="gaussian-down" aria-hidden="true"><span class="filter-arrow filter-arrow--down"></span></div>
+        <div class="gaussian-finish">
+          <h4>2. Складываем суммы сверху вниз</h4>
+          <p class="filter-math" data-filter-show="1">(40 + 1040 + 40) / 16 = <strong data-gaussian-answer>70</strong></p>
+          <p class="filter-math" data-filter-show="2" hidden>(40 + 560 + 40) / 16 = <strong data-gaussian-answer>40</strong></p>
+          <p class="filter-math" data-filter-show="3" hidden>(40 + 80 + 40) / 16 = <strong data-gaussian-answer>10</strong></p>
+        </div>
+      </div>
+
+      <div class="filter-panel" data-filter-output>
+        <span class="filter-arrow filter-arrow--down filter-narrow-arrow" aria-hidden="true"></span>
+        <h3>Выход</h3>
+        <div class="filter-raster">
+          <table class="filter-matrix filter-pixels" aria-label="Выходные яркости по тем же координатам x и y">
+            <thead><tr><th>y/x</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">0</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr><th scope="row">1</th><td>—</td><td data-filter-result="a">70</td><td data-filter-result="b"><span data-filter-show="1">—</span><span data-filter-show="2 3" hidden>40</span></td><td data-filter-result="c"><span data-filter-show="1 2">—</span><span data-filter-show="3" hidden>10</span></td><td>—</td></tr>
+              <tr><th scope="row">2</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="filter-caption" data-filter-show="1">Пишем <strong>70</strong> в A (1, 1).</p>
+        <p class="filter-caption" data-filter-show="2" hidden>Пишем <strong>40</strong> в B (2, 1).</p>
+        <p class="filter-caption" data-filter-show="3" hidden>Пишем <strong>10</strong> в C (3, 1).</p>
+        <p class="filter-caption">Рамка — новая запись. Прочерк — записи нет.</p>
+      </div>
+    </div>
+    <noscript><p class="filter-caption">Сдвинь окно мысленно: в B получим 40, а в C — 10. Число 70 остаётся в A.</p></noscript>
+  </div>
+
+  <div class="filter-notes">
+    <p><a href="#sobel-window">Посмотри, как окно 3×3 сдвигается внутри тайла</a>.</p>
+  </div>
+</section>
+<section id="sobel" class="filter-section" aria-labelledby="sobel-title">
+  <h2 id="sobel-title">Собель: два отклика из одного окна</h2>
+  <p>Сдвинь окно дважды. Сначала в него войдёт перепад слева направо. На третьем шаге сравни верхнюю и нижнюю строки: изменится ли второй отклик?</p>
+  <div class="filter-view filter-wide-window" data-filter-view data-step="1">
+    <div class="filter-controls" data-filter-controls role="group" aria-label="Шаги разбора: Собель" hidden>
+  <button type="button" data-filter-prev aria-disabled="true">Назад</button>
+  <label class="filter-scrubber">
+    <span>Шаг <span data-filter-count role="status">1 из 3</span></span>
+    <input type="range" min="1" max="3" step="1" value="1" data-filter-range aria-label="Шаг разбора: Собель">
+  </label>
+  <button type="button" data-filter-next>Дальше</button>
+</div>
+    <div class="filter-scene">
+      <section class="filter-panel" data-filter-input>
+        <h3>Вход</h3>
+        <div class="filter-raster">
+          <table class="filter-matrix filter-pixels" aria-label="Исходные яркости по строкам y и столбцам x">
+            <thead>
+              <tr><th>y/x</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">0</th><td>20</td><td>20</td><td>20</td><td>50</td><td>25</td></tr>
+              <tr><th scope="row">1</th><td>20</td><td class="filter-center-a">20</td><td class="filter-center-b">20</td><td class="filter-center-c">50</td><td>50</td></tr>
+              <tr><th scope="row">2</th><td>20</td><td>20</td><td>20</td><td>50</td><td>75</td></tr>
+            </tbody>
+          </table>
+          <span class="filter-window-outline" aria-hidden="true"></span>
+        </div>
+        <p class="filter-caption">Пунктир — окно 3×3. Центр подчёркнут.</p>
+        <p class="filter-step-note" data-filter-show="1"><strong>A (1, 1):</strong> в окне только яркость 20.</p>
+        <p class="filter-step-note" data-filter-show="2" hidden><strong>B (2, 1):</strong> в окно вошёл столбец с яркостью 50.</p>
+        <p class="filter-step-note" data-filter-show="3" hidden><strong>C (3, 1):</strong> новый столбец меняется и сверху вниз: 25, 50, 75.</p>
+      </section>
+
+      <section class="filter-panel" data-filter-formula>
+        <h3>Расчёт для <span data-filter-show="1">A (1, 1)</span><span data-filter-show="2" hidden>B (2, 1)</span><span data-filter-show="3" hidden>C (3, 1)</span></h3>
+        <p class="filter-caption">Для каждой матрицы умножаем яркость на вес в той же клетке, затем складываем произведения. Строки здесь только помогают записать сумму: обе матрицы читают исходное окно.</p>
+        <div class="sobel-kernels">
+          <table class="filter-matrix sobel-response">
+            <caption><var>G<sub>x</sub></var> · слева направо</caption>
+            <colgroup><col class="sobel-weight" span="3"></colgroup>
+            <colgroup><col></colgroup>
+            <thead>
+              <tr><th scope="colgroup" colspan="3">Веса</th><th scope="col">Сумма по строке</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>−1</td><td>0</td><td>+1</td>
+                <td class="filter-math">
+                  <span data-filter-show="1">−1·20 +&nbsp;0·20 +&nbsp;1·20 =&nbsp;<strong>0</strong></span>
+                  <span data-filter-show="2" hidden>−1·20 +&nbsp;0·20 +&nbsp;1·50 =&nbsp;<strong>30</strong></span>
+                  <span data-filter-show="3" hidden>−1·20 +&nbsp;0·50 +&nbsp;1·25 =&nbsp;<strong>5</strong></span>
+                </td>
+              </tr>
+              <tr>
+                <td>−2</td><td>0</td><td>+2</td>
+                <td class="filter-math">
+                  <span data-filter-show="1">−2·20 +&nbsp;0·20 +&nbsp;2·20 =&nbsp;<strong>0</strong></span>
+                  <span data-filter-show="2" hidden>−2·20 +&nbsp;0·20 +&nbsp;2·50 =&nbsp;<strong>60</strong></span>
+                  <span data-filter-show="3" hidden>−2·20 +&nbsp;0·50 +&nbsp;2·50 =&nbsp;<strong>60</strong></span>
+                </td>
+              </tr>
+              <tr>
+                <td>−1</td><td>0</td><td>+1</td>
+                <td class="filter-math">
+                  <span data-filter-show="1">−1·20 +&nbsp;0·20 +&nbsp;1·20 =&nbsp;<strong>0</strong></span>
+                  <span data-filter-show="2" hidden>−1·20 +&nbsp;0·20 +&nbsp;1·50 =&nbsp;<strong>30</strong></span>
+                  <span data-filter-show="3" hidden>−1·20 +&nbsp;0·50 +&nbsp;1·75 =&nbsp;<strong>55</strong></span>
+                </td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="4" class="filter-math">
+                  <var>G<sub>x</sub></var> =
+                  <span data-filter-show="1">0 + 0 + 0 = <strong>0</strong></span>
+                  <span data-filter-show="2" hidden>30 + 60 + 30 = <strong>120</strong></span>
+                  <span data-filter-show="3" hidden>5 + 60 + 55 = <strong>120</strong></span>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+          <table class="filter-matrix sobel-response">
+            <caption><var>G<sub>y</sub></var> · сверху вниз</caption>
+            <colgroup><col class="sobel-weight" span="3"></colgroup>
+            <colgroup><col></colgroup>
+            <thead>
+              <tr><th scope="colgroup" colspan="3">Веса</th><th scope="col">Сумма по строке</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>−1</td><td>−2</td><td>−1</td>
+                <td class="filter-math">
+                  <span data-filter-show="1">−1·20 −&nbsp;2·20 −&nbsp;1·20 =&nbsp;<strong>−80</strong></span>
+                  <span data-filter-show="2" hidden>−1·20 −&nbsp;2·20 −&nbsp;1·50 =&nbsp;<strong>−110</strong></span>
+                  <span data-filter-show="3" hidden>−1·20 −&nbsp;2·50 −&nbsp;1·25 =&nbsp;<strong>−145</strong></span>
+                </td>
+              </tr>
+              <tr>
+                <td>0</td><td>0</td><td>0</td>
+                <td class="filter-math">
+                  <span data-filter-show="1">0·20 +&nbsp;0·20 +&nbsp;0·20 =&nbsp;<strong>0</strong></span>
+                  <span data-filter-show="2" hidden>0·20 +&nbsp;0·20 +&nbsp;0·50 =&nbsp;<strong>0</strong></span>
+                  <span data-filter-show="3" hidden>0·20 +&nbsp;0·50 +&nbsp;0·50 =&nbsp;<strong>0</strong></span>
+                </td>
+              </tr>
+              <tr>
+                <td>+1</td><td>+2</td><td>+1</td>
+                <td class="filter-math">
+                  <span data-filter-show="1">1·20 +&nbsp;2·20 +&nbsp;1·20 =&nbsp;<strong>80</strong></span>
+                  <span data-filter-show="2" hidden>1·20 +&nbsp;2·20 +&nbsp;1·50 =&nbsp;<strong>110</strong></span>
+                  <span data-filter-show="3" hidden>1·20 +&nbsp;2·50 +&nbsp;1·75 =&nbsp;<strong>195</strong></span>
+                </td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="4" class="filter-math">
+                  <var>G<sub>y</sub></var> =
+                  <span data-filter-show="1">−80 + 80 = <strong>0</strong></span>
+                  <span data-filter-show="2" hidden>−110 + 110 = <strong>0</strong></span>
+                  <span data-filter-show="3" hidden>−145 + 195 = <strong>50</strong></span>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p class="filter-caption">Модуль отклика — корень из суммы квадратов.</p>
+        <p class="filter-math" data-filter-show="1">√(0² + 0²) = <strong data-sobel-answer>0</strong></p>
+        <p class="filter-math" data-filter-show="2" hidden>√(120² + 0²) = <strong data-sobel-answer>120</strong></p>
+        <p class="filter-math" data-filter-show="3" hidden>√(120² + 50²) = <strong data-sobel-answer>130</strong></p>
+      </section>
+
+      <section class="filter-panel" data-filter-output>
+        <span class="filter-arrow filter-arrow--down filter-narrow-arrow" aria-hidden="true"></span>
+        <h3>Выход</h3>
+        <div class="filter-raster">
+          <table class="filter-matrix filter-pixels" aria-label="Выход по тем же координатам x и y">
+            <thead>
+              <tr><th>y/x</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">0</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+              <tr>
+                <th scope="row">1</th><td>—</td>
+                <td data-filter-result="a">0</td>
+                <td data-filter-result="b"><span data-filter-show="1">—</span><span data-filter-show="2 3" hidden>120</span></td>
+                <td data-filter-result="c"><span data-filter-show="1 2">—</span><span data-filter-show="3" hidden>130</span></td>
+                <td>—</td>
+              </tr>
+              <tr><th scope="row">2</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="filter-caption">Рамка — текущая запись. Прочерк — запись не показана.</p>
+        <p class="filter-step-note" data-filter-show="1">Пишем 0 в A′ (1, 1). Ноль — посчитанный результат, не пропуск.</p>
+        <p class="filter-step-note" data-filter-show="2" hidden>Пишем 120 в B′ (2, 1). В A′ остаётся 0.</p>
+        <p class="filter-step-note" data-filter-show="3" hidden>Пишем 130 в C′ (3, 1). Записи в A′ и B′ не меняются.</p>
+      </section>
+    </div>
+    <noscript><p class="filter-step-note">После двух сдвигов: A′ = 0, B′ = 120, C′ = 130. В C′ в модуль вошли оба отклика: 120 и 50.</p></noscript>
+  </div>
+
+  <div class="filter-notes">
+    <h3>Направление изменения и направление границы</h3>
+    <p><var>G<sub>x</sub></var> вычитает взвешенные яркости слева из яркостей справа. Поэтому он реагирует на вертикальную границу. <var>G<sub>y</sub></var> сравнивает низ и верх. В окне B эти строки одинаковые, поэтому <var>G<sub>y</sub></var> = 0. В окне C новый правый столбец внизу ярче, чем вверху, и <var>G<sub>y</sub></var> = 75 − 25 = 50.</p>
+
+    <h3 id="sobel-tiles">Зачем тайлу гало</h3>
+    <p><strong>Гало (halo)</strong> — дополнительная полоса исходных пикселей вокруг тайла. Она нужна, чтобы досчитать свёртку для центров у края тайла: их окно захватывает соседей за его границей. Для окна 3×3 берём полоску шириной в один пиксель, включая углы.</p>
+    <p>Нажимай «Дальше» и проследи за двумя пикселями по разные стороны стыка. Блоки читают часть одних и тех же исходных чисел, но каждый записывает только свой результат.</p>
+    <div id="sobel-tiling" class="filter-view sobel-tiling" data-filter-view data-step="1" role="group" aria-labelledby="sobel-tiles">
+      <div class="filter-controls" data-filter-controls role="group" aria-label="Шаги разбора: Тайлы и гало у Собеля" hidden>
+  <button type="button" data-filter-prev aria-disabled="true">Назад</button>
+  <label class="filter-scrubber">
+    <span>Шаг <span data-filter-count role="status">1 из 3</span></span>
+    <input type="range" min="1" max="3" step="1" value="1" data-filter-range aria-label="Шаг разбора: Тайлы и гало у Собеля">
+  </label>
+  <button type="button" data-filter-next>Дальше</button>
+</div>
+      <h4><span data-filter-show="1">1. Делим выход между двумя блоками</span><span data-filter-show="2" hidden>2. Левый блок считает пиксель C</span><span data-filter-show="3" hidden>3. Правый блок считает пиксель D</span></h4>
+      <div class="sobel-tile-scene">
+        <div class="sobel-tile-matrices">
+          <div class="sobel-cut">
+            <div class="sobel-bracket" aria-hidden="true" data-filter-show="2 3" hidden><span>Читаем 5×5</span></div>
+            <div class="sobel-cut-grid">
+              <table class="sobel-tile-map" aria-label="Фрагмент исходного кадра. Левый выходной тайл: столбцы 1–3, правый: 4–6.">
+                <thead><tr><th>y/x</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th><th scope="col">5</th><th scope="col">6</th><th scope="col">7</th></tr></thead>
+                <tbody>
+                <tr><th scope="row" aria-label="Соседняя строка">…</th><td data-sobel-halo="left">20</td><td data-sobel-halo="left">20</td><td data-sobel-halo="left">20</td><td data-sobel-halo="left right">50</td><td data-sobel-halo="left right">25</td><td data-sobel-halo="right">25</td><td data-sobel-halo="right">25</td><td data-sobel-halo="right">25</td></tr>
+                <tr><th scope="row">0</th><td data-sobel-halo="left">20</td><td>20</td><td>20</td><td data-sobel-halo="right" data-sobel-neighbor="right">50</td><td data-sobel-halo="left" data-sobel-neighbor="left">25</td><td>25</td><td>25</td><td data-sobel-halo="right">25</td></tr>
+                <tr><th scope="row">1</th><td data-sobel-halo="left">20</td><td>20</td><td>20</td><td data-sobel-halo="right" data-sobel-neighbor="right">50</td><td data-sobel-halo="left" data-sobel-neighbor="left">50</td><td>50</td><td>50</td><td data-sobel-halo="right">50</td></tr>
+                <tr><th scope="row">2</th><td data-sobel-halo="left">20</td><td>20</td><td>20</td><td data-sobel-halo="right" data-sobel-neighbor="right">50</td><td data-sobel-halo="left" data-sobel-neighbor="left">75</td><td>75</td><td>75</td><td data-sobel-halo="right">75</td></tr>
+                <tr><th scope="row" aria-label="Соседняя строка">…</th><td data-sobel-halo="left">20</td><td data-sobel-halo="left">20</td><td data-sobel-halo="left">20</td><td data-sobel-halo="left right">50</td><td data-sobel-halo="left right">75</td><td data-sobel-halo="right">75</td><td data-sobel-halo="right">75</td><td data-sobel-halo="right">75</td></tr>
+                </tbody>
+              </table>
+              <span class="sobel-core sobel-core-left" aria-hidden="true"></span>
+              <span class="sobel-core sobel-core-right" aria-hidden="true"></span>
+              <span class="sobel-load-outline" aria-hidden="true" data-filter-show="2 3" hidden></span>
+              <span class="sobel-seam-window" aria-hidden="true" data-filter-show="2 3" hidden></span>
+            </div>
+          </div>
+          <table class="sobel-write-map">
+            <caption>Записи в выход, строка <var>y</var> = 1</caption>
+            <colgroup span="2"></colgroup><colgroup span="3"></colgroup><colgroup span="3"></colgroup><colgroup span="1"></colgroup>
+            <thead>
+              <tr><td colspan="2"></td><th scope="colgroup" colspan="3">Левый тайл</th><th scope="colgroup" colspan="3">Правый тайл</th><td></td></tr>
+              <tr><th><var>y</var>/<var>x</var></th><td></td><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th><th scope="col">5</th><th scope="col">6</th><td></td></tr>
+            </thead>
+            <tbody><tr><th scope="row">1</th><td></td><td class="sobel-write-start">—</td><td>—</td><td class="sobel-write-end" data-sobel-tile-output="left"><span data-filter-show="1">—</span><span data-filter-show="2 3" hidden>130</span></td><td class="sobel-write-start" data-sobel-tile-output="right"><span data-filter-show="1 2">—</span><span data-filter-show="3" hidden>150</span></td><td>—</td><td class="sobel-write-end">—</td><td></td></tr></tbody>
+          </table>
+        </div>
+        <div class="sobel-tile-notes">
+          <p><strong>Тёмные рамки:</strong> два тайла по 3×3. Левый пишет в столбцы 1–3, правый — в 4–6. Прочерки — записи не показаны.</p>
+          <p data-filter-show="2 3" hidden><strong>Внешняя фиолетовая рамка:</strong> чтение 5×5. Закрашенная полоса за границей своего тайла — гало. Пунктир внутри — окно одного пикселя.</p>
+          <div class="sobel-tile-work" data-filter-show="2" hidden>
+            <p>У окна C (3, 1) правый столбец <strong>25, 50, 75</strong> лежит в гало. Читаем его из исходного кадра.</p>
+            <p class="filter-math">G<sub>x</sub> = 120, G<sub>y</sub> = 50 <span class="filter-arrow" aria-hidden="true"></span> <strong>130</strong> в (3, 1)</p>
+          </div>
+          <div class="sobel-tile-work" data-filter-show="3" hidden>
+            <p>У окна D (4, 1) левый столбец <strong>50, 50, 50</strong> лежит в гало. Берём исходное <strong>50</strong> в (3, 1), а не <strong>130</strong> из выхода.</p>
+            <p class="filter-math">G<sub>x</sub> = 0, G<sub>y</sub> = 150 <span class="filter-arrow" aria-hidden="true"></span> <strong>150</strong> в (4, 1)</p>
+          </div>
+        </div>
+      </div>
+      <noscript><p class="filter-caption">Окно C читает столбец 4 и пишет 130. Окно D читает исходный столбец 3 и пишет 150. Гало не берём из выхода соседнего блока.</p></noscript>
+    </div>
+    <p>В варианте с shared каждый блок загружает свой участок 5×5 вместе с гало. После загрузки обе матрицы Собеля читают одно и то же окно. Гало нужно только для чтения: ждать записей соседнего блока не нужно.</p>
+
+    <h3 id="sobel-window">Как окно сдвигается по одному тайлу</h3>
+    <p>Берём левый тайл с предыдущей схемы. Начинаем с верхней левой клетки тайла. Нажимай «Дальше»: пройдём верхнюю строку слева направо, затем перейдём в начало следующей. Каждый раз пишем один результат — для центра окна.</p>
+    <div id="sobel-walk" class="filter-view" data-filter-view data-step="1" role="group" aria-labelledby="sobel-window">
+      <div class="filter-controls" data-filter-controls role="group" aria-label="Шаги разбора: Окно свёртки внутри тайла" hidden>
+  <button type="button" data-filter-prev aria-disabled="true">Назад</button>
+  <label class="filter-scrubber">
+    <span>Шаг <span data-filter-count role="status">1 из 4</span></span>
+    <input type="range" min="1" max="4" step="1" value="1" data-filter-range aria-label="Шаг разбора: Окно свёртки внутри тайла">
+  </label>
+  <button type="button" data-filter-next>Дальше</button>
+</div>
+      <div class="filter-scene">
+        <div class="filter-panel" data-filter-input>
+          <h4>Вход · 5×5</h4>
+          <div class="filter-raster sobel-walk-grid">
+            <table class="filter-matrix filter-pixels" aria-label="Исходные яркости левого тайла с гало">
+              <thead><tr><th>y/x</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th></tr></thead>
+              <tbody>
+                <tr class="sobel-walk-halo-row"><th scope="row" aria-label="Верхняя строка гало">…</th><td>20</td><td>20</td><td>20</td><td>50</td><td>25</td></tr>
+                <tr><th scope="row">0</th><td class="sobel-walk-halo">20</td><td class="filter-center-a">20</td><td class="filter-center-b">20</td><td class="filter-center-c">50</td><td class="sobel-walk-halo">25</td></tr>
+                <tr><th scope="row">1</th><td class="sobel-walk-halo">20</td><td class="filter-center-d">20</td><td>20</td><td>50</td><td class="sobel-walk-halo">50</td></tr>
+                <tr><th scope="row">2</th><td class="sobel-walk-halo">20</td><td>20</td><td>20</td><td>50</td><td class="sobel-walk-halo">75</td></tr>
+                <tr class="sobel-walk-halo-row"><th scope="row" aria-label="Нижняя строка гало">…</th><td>20</td><td>20</td><td>20</td><td>50</td><td>75</td></tr>
+              </tbody>
+            </table>
+            <span class="sobel-walk-core" aria-hidden="true"></span>
+            <span class="sobel-walk-outline" aria-hidden="true"></span>
+          </div>
+          <p class="filter-caption">Гало снаружи. Пунктир — окно. Центр подчёркнут.</p>
+        </div>
+        <div class="filter-panel" data-filter-formula>
+          <div data-filter-show="1">
+            <h4>1. Верхний левый угол · (1, 0)</h4>
+            <p>Центр в первой клетке тайла. Окно берёт гало сверху и слева, включая угол. Все яркости в окне равны 20, поэтому отклик нулевой.</p>
+            <p class="filter-math"><var>G<sub>x</sub></var> = <b data-sobel-walk-gx>0</b>, <var>G<sub>y</sub></var> = <b data-sobel-walk-gy>0</b></p>
+          </div>
+          <div data-filter-show="2" hidden>
+            <h4>2. Шаг вправо · (2, 0)</h4>
+            <p>Гало теперь только сверху. В окне появился столбец с яркостью 50: получаем перепад слева направо.</p>
+            <p class="filter-math"><var>G<sub>x</sub></var> = <b data-sobel-walk-gx>120</b>, <var>G<sub>y</sub></var> = <b data-sobel-walk-gy>0</b></p>
+          </div>
+          <div data-filter-show="3" hidden>
+            <h4>3. Конец строки · (3, 0)</h4>
+            <p>Окно дошло до правого края тайла. Читаем гало сверху и справа, включая клетку с яркостью 25 в углу.</p>
+            <p class="filter-math"><var>G<sub>x</sub></var> = <b data-sobel-walk-gx>45</b>, <var>G<sub>y</sub></var> = <b data-sobel-walk-gy>25</b></p>
+          </div>
+          <div data-filter-show="4" hidden>
+            <h4>4. Следующая строка · (1, 1)</h4>
+            <p>Верхнюю строку закончили. Опускаемся на строку ниже и возвращаемся к левому краю. Окно читает гало только слева.</p>
+            <p class="filter-math"><var>G<sub>x</sub></var> = <b data-sobel-walk-gx>0</b>, <var>G<sub>y</sub></var> = <b data-sobel-walk-gy>0</b></p>
+          </div>
+          <p class="filter-caption">В выход пишем модуль отклика, округлённый до целого.</p>
+        </div>
+        <div class="filter-panel" data-filter-output>
+          <h4>Выход · 3×3</h4>
+          <div class="filter-raster sobel-walk-output">
+            <table class="filter-matrix filter-pixels" aria-label="Результаты Собеля внутри левого тайла">
+              <thead><tr><th>y/x</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th></tr></thead>
+              <tbody>
+                <tr>
+                  <th scope="row">0</th><td data-filter-result="a">0</td>
+                  <td data-filter-result="b"><span data-filter-show="1">—</span><span data-filter-show="2 3 4" hidden>120</span></td>
+                  <td data-filter-result="c"><span data-filter-show="1 2">—</span><span data-filter-show="3 4" hidden>51</span></td>
+                </tr>
+                <tr><th scope="row">1</th><td data-filter-result="d"><span data-filter-show="1 2 3">—</span><span data-filter-show="4" hidden>0</span></td><td>—</td><td>—</td></tr>
+                <tr><th scope="row">2</th><td>—</td><td>—</td><td>—</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="filter-caption">Рамка — новая запись. На выходе гало нет.</p>
+        </div>
+      </div>
+      <noscript><p class="filter-caption">Первая строка слева направо: 0, 120, 51. Затем окно переходит в начало следующей строки и пишет 0 в (1, 1).</p></noscript>
+    </div>
+    <p class="filter-caption">Показали четыре из девяти положений. Внутри блока потоки могут считать центры параллельно: «Дальше» — порядок разбора.</p>
+  </div>
+</section>
+<section id="otsu" class="filter-section" aria-labelledby="otsu-title">
+  <h2 id="otsu-title">Оцу: как выделить смайлик</h2>
+  <p>Из серого смайлика 6×6 делаем чёрно-белый. Посчитай яркости, сравни два порога и посмотри, что останется в маске.</p>
+  <div class="filter-view" data-filter-view data-step="1">
+    <div class="filter-controls" data-filter-controls role="group" aria-label="Шаги разбора: Оцу" hidden>
+  <button type="button" data-filter-prev aria-disabled="true">Назад</button>
+  <label class="filter-scrubber">
+    <span>Шаг <span data-filter-count role="status">1 из 3</span></span>
+    <input type="range" min="1" max="3" step="1" value="1" data-filter-range aria-label="Шаг разбора: Оцу">
+  </label>
+  <button type="button" data-filter-next>Дальше</button>
+</div>
+    <div class="filter-scene">
+      <div class="filter-panel" data-filter-input>
+        <h3>Вход</h3>
+        <table class="filter-matrix filter-pixels otsu-raster" aria-label="Смайлик 6 на 6: яркости пикселей">
+          <tbody>
+            <tr><td data-otsu-level="40">40</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="40">40</td></tr>
+            <tr><td data-otsu-level="40">40</td><td data-otsu-level="140">140</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="140">140</td><td data-otsu-level="40">40</td></tr>
+            <tr><td data-otsu-level="40">40</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="40">40</td></tr>
+            <tr><td data-otsu-level="40">40</td><td data-otsu-level="140">140</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="140">140</td><td data-otsu-level="40">40</td></tr>
+            <tr><td data-otsu-level="40">40</td><td data-otsu-level="60">60</td><td data-otsu-level="140">140</td><td data-otsu-level="140">140</td><td data-otsu-level="60">60</td><td data-otsu-level="40">40</td></tr>
+            <tr><td data-otsu-level="40">40</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="60">60</td><td data-otsu-level="40">40</td></tr>
+          </tbody>
+        </table>
+        <p class="filter-caption">Глаза и улыбка — шесть клеток с яркостью 140.</p>
+      </div>
+
+      <div class="filter-panel" data-filter-formula>
+        <h3><span data-filter-show="1">1. Считаем пиксели</span><span data-filter-show="2" hidden>2. Сравниваем пороги</span><span data-filter-show="3" hidden>3. Заполняем маску</span></h3>
+        <figure class="otsu-histogram" data-filter-show="1 3">
+          <figcaption id="otsu-hist-title">Сколько пикселей каждой яркости</figcaption>
+          <div class="otsu-hist-plot">
+            <table class="otsu-hist-table" aria-labelledby="otsu-hist-title">
+              <tbody>
+                <tr class="otsu-hist-values">
+                  <td headers="otsu-bin-40" tabindex="0" aria-describedby="otsu-tip-40">
+                    <b data-otsu-count>12</b><span class="otsu-bar" style="--count:12" aria-hidden="true"></span><span class="otsu-tip" id="otsu-tip-40" role="tooltip">12 пикселей с яркостью 40</span>
+                  </td>
+                  <td headers="otsu-bin-60" tabindex="0" aria-describedby="otsu-tip-60">
+                    <b data-otsu-count>18</b><span class="otsu-bar" style="--count:18" aria-hidden="true"></span><span class="otsu-tip" id="otsu-tip-60" role="tooltip">18 пикселей с яркостью 60</span>
+                  </td>
+                  <td headers="otsu-bin-140" tabindex="0" aria-describedby="otsu-tip-140">
+                    <b data-otsu-count>6</b><span class="otsu-bar" style="--count:6" aria-hidden="true"></span><span class="otsu-tip" id="otsu-tip-140" role="tooltip">6 пикселей с яркостью 140</span>
+                  </td>
+                </tr>
+                <tr><th scope="col" id="otsu-bin-40">40</th><th scope="col" id="otsu-bin-60">60</th><th scope="col" id="otsu-bin-140">140</th></tr>
+              </tbody>
+            </table>
+            <span class="otsu-hist-cut" aria-hidden="true" data-filter-show="3" hidden></span>
+          </div>
+          <p class="filter-caption" data-filter-show="1">Снизу — яркости, над столбиками — число пикселей. Всего 12 + 18 + 6 = 36.</p>
+          <p class="filter-caption" data-filter-show="3" hidden>Пунктир отделяет яркости ≤ 60 от яркостей &gt; 60.</p>
+        </figure>
+
+        <div class="otsu-thresholds" data-filter-show="2" hidden>
+          <p>Ищем <strong>минимум дисперсии внутри групп</strong>: яркости должны быть близки к среднему своей группы. Большую группу учитываем сильнее.</p>
+          <table class="otsu-compare">
+            <thead><tr><th scope="col">Группа</th><th scope="col" data-otsu-candidate="40">Порог 40</th><th scope="col" data-otsu-candidate="60">Порог 60</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Тёмная<br>≤ порога</th><td>40</td><td>40 и 60</td></tr>
+              <tr><th scope="row">Светлая<br>&gt; порога</th><td>60 и 140</td><td>140</td></tr>
+              <tr><th scope="row">Разброс</th><td><b data-otsu-score>800</b></td><td class="otsu-winner"><b data-otsu-score>80</b> · меньше</td></tr>
+            </tbody>
+          </table>
+          <p class="filter-caption">При пороге 40 в светлую группу попадают и 60, и 140. При пороге 60 светлые пиксели одинаковые (140), а в тёмной группе остаются близкие яркости 40 и 60. Поэтому разброс меньше.</p>
+          <details class="l04-detail otsu-detail">
+            <summary>Как получили 80?</summary>
+            <p>Складываем квадраты отклонений от среднего своей группы и делим на все 36 пикселей. Среднее тёмных: (12 × 40 + 18 × 60) / 30 = 52. У светлых яркость 140 у всех, поэтому их вклад равен нулю.</p>
+            <p class="filter-math">(12 × (40 − 52)² + 18 × (60 − 52)²) / 36 = 80</p>
+          </details>
+        </div>
+
+        <div class="otsu-write" data-filter-show="3" hidden>
+          <p><strong>Яркость ≤ 60</strong> <span class="filter-arrow" aria-hidden="true"></span> <b>0 — чёрный</b></p>
+          <p><strong>Яркость &gt; 60</strong> <span class="filter-arrow" aria-hidden="true"></span> <b>255 — белый</b></p>
+        </div>
+      </div>
+
+      <div class="filter-panel" data-filter-output>
+        <h3>Маска</h3>
+        <table class="filter-matrix filter-pixels otsu-raster" aria-label="Маска смайлика 6 на 6">
+          <tbody data-filter-show="1 2">
+            <tr><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>—</td><td data-filter-result="a">—</td><td data-filter-result="b">—</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+          </tbody>
+          <tbody data-filter-show="3" hidden>
+            <tr><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td></tr>
+            <tr><td data-otsu-level="0">0</td><td data-filter-result="a" data-otsu-level="255">255</td><td data-filter-result="b" data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="255">255</td><td data-otsu-level="0">0</td></tr>
+            <tr><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td></tr>
+            <tr><td data-otsu-level="0">0</td><td data-otsu-level="255">255</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="255">255</td><td data-otsu-level="0">0</td></tr>
+            <tr><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="255">255</td><td data-otsu-level="255">255</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td></tr>
+            <tr><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td><td data-otsu-level="0">0</td></tr>
+          </tbody>
+        </table>
+        <p class="filter-caption" data-filter-show="1 2">Прочерки — маску пока не записали.</p>
+        <p class="filter-caption" data-filter-show="3" hidden>Только глаза и улыбка стали белыми. Остальные 30 клеток — чёрные.</p>
+      </div>
+    </div>
+    <noscript><p class="filter-caption">Сравниваем разброс 800 и 80. Побеждает порог 60: яркости 40 и 60 дают 0, все шесть яркостей 140 дают 255.</p></noscript>
+  </div>
+  <div class="filter-notes">
+    <h3>Почему хватило двух порогов?</h3>
+    <p>При порогах от 40 до 59 тёмные — только клетки с яркостью 40. При порогах от 60 до 139 к ним добавляется яркость 60. Внутри каждого диапазона группы одинаковые, поэтому показываем только первый порог. Остальные пороги оставляют одну группу пустой.</p>
+  </div>
+</section>
+
+<nav class="lesson-nav l04-related" aria-label="Дальше по лекции">
+<a href="../index.html">← Все примеры лекции 04</a>
+<a href="../gaussian-rounding/index.html">Когда округлять после Гаусса?</a>
+<a href="../livesey-filter/index.html">Гаусс и Оцу на одном кадре</a>
+</nav>
+<script src="controls.js" defer></script>
+<script src="gaussian.js" defer></script>
+</main>
+</body>
+</html>

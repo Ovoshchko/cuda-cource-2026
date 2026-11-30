@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Что внутри support.cuh · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../03-memory/lesson.css">
+<link rel="stylesheet" href="../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../assets/site.css">
+<link rel="stylesheet" href="lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../index.html">Курс CUDA</a></li>
+<li><a href="../index.html">Лекции</a></li>
+<li><span aria-current="page">Лекция 04</span></li></ol></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p><h1>Что внутри support.cuh</h1>
+<p class="lead">Один заголовок из ZIP: выделение буферов, проверка ошибок и чтение или запись пикселей.</p></header>
+<section class="l04-support-source" aria-label="Исходник support.cuh">
+<p>Посмотри, как число элементов превращается в число байтов в <code>cudaMalloc</code> и <code>cudaMemcpy</code>. Порядок асинхронной работы задают сами листинги.</p>
+<pre><code>#pragma once
+
+#include &lt;cuda_runtime.h&gt;
+
+#include &lt;cstddef&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstdio&gt;
+#include &lt;cstdlib&gt;
+#include &lt;fstream&gt;
+#include &lt;limits&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+inline void check(cudaError_t error) {
+    if (error == cudaSuccess) return;
+    std::fprintf(stderr, &quot;CUDA: %s\n&quot;, cudaGetErrorString(error));
+    std::exit(EXIT_FAILURE);
+}
+
+inline int report(bool ok) {
+    std::puts(ok ? &quot;PASS&quot; : &quot;FAIL&quot;);
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+template&lt;class T&gt;
+class DeviceBuffer {
+public:
+    T* data = nullptr;
+    explicit DeviceBuffer(std::size_t count) : count_(count) {
+        check(cudaMalloc(&amp;data, count_ * sizeof(T)));
+    }
+    ~DeviceBuffer() { check(cudaFree(data)); }
+    DeviceBuffer(const DeviceBuffer&amp;) = delete;
+    DeviceBuffer&amp; operator=(const DeviceBuffer&amp;) = delete;
+
+    // В примерах с очередями порядок копий виден в самом листинге.
+    void upload(const T* host) const {
+        check(cudaMemcpy(data, host, count_ * sizeof(T), cudaMemcpyHostToDevice));
+    }
+    void download(T* host) const {
+        check(cudaMemcpy(host, data, count_ * sizeof(T), cudaMemcpyDeviceToHost));
+    }
+
+private:
+    std::size_t count_;
+};
+
+struct GrayImage {
+    int width = 0;
+    int height = 0;
+    std::vector&lt;std::uint8_t&gt; pixels;
+};
+
+[[noreturn]] inline void image_error(const char* path, const char* reason) {
+    std::fprintf(stderr, &quot;%s: %s\n&quot;, path, reason);
+    std::exit(EXIT_FAILURE);
+}
+
+// Архив содержит готовый PGM P5: заголовок и по одному байту на пиксель.
+inline GrayImage read_pgm(const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    std::string format;
+    GrayImage image;
+    int max_value = 0;
+    if (!(file &gt;&gt; format &gt;&gt; image.width &gt;&gt; image.height &gt;&gt; max_value) ||
+        format != &quot;P5&quot; || max_value != 255 || image.width &lt;= 0 || image.height &lt;= 0 ||
+        file.get() != &#x27;\n&#x27;) {
+        image_error(path, &quot;ожидаем PGM P5 с максимальной яркостью 255&quot;);
+    }
+    const auto count = std::size_t(image.width) * image.height;
+    if (count &gt; std::numeric_limits&lt;int&gt;::max()) image_error(path, &quot;слишком большой кадр&quot;);
+    image.pixels.resize(count);
+    if (!file.read(reinterpret_cast&lt;char*&gt;(image.pixels.data()), count)) {
+        image_error(path, &quot;не хватает пикселей&quot;);
+    }
+    return image;
+}
+
+inline void write_pgm(const char* path, const GrayImage&amp; image) {
+    std::ofstream file(path, std::ios::binary);
+    file &lt;&lt; &quot;P5\n&quot; &lt;&lt; image.width &lt;&lt; &#x27; &#x27; &lt;&lt; image.height &lt;&lt; &quot;\n255\n&quot;;
+    file.write(reinterpret_cast&lt;const char*&gt;(image.pixels.data()), image.pixels.size());
+    if (!file.flush()) image_error(path, &quot;не удалось записать картинку&quot;);
+}
+</code></pre></section>
+<nav class="lesson-nav"><a href="index.html">← Все примеры лекции 04</a></nav>
+</main>
+</body>
+</html>

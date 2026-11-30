@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Считаем среднее тензора · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Считаем среднее тензора</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Считаем среднее тензора</h1><p class="lead">Два блока считают по частичной сумме. Как по общему счётчику понять, какой блок прочитает обе суммы и найдёт среднее восьми чисел?</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Два тайла → две суммы → среднее</h2>
+<div class="flow-figure"><section class="l04-mean-fetch" aria-labelledby="mean-fetch-title">
+  <h3 id="mean-fetch-title">Зачем здесь <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html#c-std-atomic-like-atomics" target="_blank" rel="external noopener" title="NVIDIA: fetch_add у cuda::atomic_ref"><code>fetch_add</code></a></h3>
+  <p class="l04-caption">У двух блоков один счётчик. Прежнее число подсказывает, сколько блоков отметились до тебя: тот, кто получил <strong>1</strong>, читает две суммы.</p>
+</section>
+
+<ol class="l04-flow l04-mean-flow" role="list" aria-label="Путь от тайлов к среднему">
+  <li class="l04-stage">
+    <h3 class="l04-stage-label">Тайлы и суммы</h3>
+    <p class="l04-caption">Весь тайл 2×2 получает один поток блока. Он складывает все четыре числа.</p>
+    <div class="l04-pair l04-compact l04-mean-input l04-mean-center">
+      <div>
+        <h4 id="mean-tile-zero">Тайл 0</h4>
+        <table class="l04-mean-tile" aria-labelledby="mean-tile-zero">
+          <tbody><tr><td>20</td><td>28</td></tr><tr><td>36</td><td>44</td></tr></tbody>
+        </table>
+        <div class="l04-wire" aria-hidden="true">↓</div>
+        <div>1 поток блока 0</div>
+        <div class="l04-wire" aria-hidden="true">↓</div>
+        <span class="l04-cell l04-mean-slot"><code>partial[0] <span>= 128</span></code></span>
+      </div>
+      <div>
+        <h4 id="mean-tile-one">Тайл 1</h4>
+        <table class="l04-mean-tile" aria-labelledby="mean-tile-one">
+          <tbody><tr><td>52</td><td>60</td></tr><tr><td>68</td><td>76</td></tr></tbody>
+        </table>
+        <div class="l04-wire" aria-hidden="true">↓</div>
+        <div>1 поток блока 1</div>
+        <div class="l04-wire" aria-hidden="true">↓</div>
+        <span class="l04-cell l04-mean-slot"><code>partial[1] <span>= 256</span></code></span>
+      </div>
+    </div>
+  </li>
+
+  <li class="l04-stage">
+    <h3 class="l04-stage-label">Атомарный счётчик</h3>
+    <p class="l04-caption">Каждый поток сначала пишет свою сумму, затем увеличивает счётчик. Здесь первым оказался блок 0, но первым мог быть и блок 1.</p>
+    <div class="l04-mean-counter">
+      <div class="l04-mean-counter-state">
+        <strong>Глобальная память GPU</strong>
+        <span>Одна ячейка, до запуска</span>
+        <code class="l04-cell">*done = 0</code>
+      </div>
+      <span class="l04-mean-counter-arrow" data-direction="down" aria-hidden="true"></span>
+      <div class="l04-mean-counter-call">
+        <strong>1. Поток блока 0</strong>
+        <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html#c-std-atomic-like-atomics" target="_blank" rel="external noopener" title="NVIDIA: fetch_add у cuda::atomic_ref"><code>fetch_add(1)</code></a>
+      </div>
+      <span class="l04-mean-counter-arrow" data-direction="right" aria-hidden="true"></span>
+      <div class="l04-mean-counter-old">
+        <span>Возврат в поток</span>
+        <code class="l04-cell">old = 0</code>
+        <span>Выходит</span>
+      </div>
+      <span class="l04-mean-counter-arrow" data-direction="down" aria-hidden="true"></span>
+      <div class="l04-mean-counter-state">
+        <span>Запись в ту же ячейку</span>
+        <code class="l04-cell">*done = 1</code>
+      </div>
+      <span class="l04-mean-counter-arrow" data-direction="down" aria-hidden="true"></span>
+      <div class="l04-mean-counter-call">
+        <strong>2. Поток блока 1</strong>
+        <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html#c-std-atomic-like-atomics" target="_blank" rel="external noopener" title="NVIDIA: fetch_add у cuda::atomic_ref"><code>fetch_add(1)</code></a>
+      </div>
+      <span class="l04-mean-counter-arrow" data-direction="right" aria-hidden="true"></span>
+      <div class="l04-mean-counter-old">
+        <span>Возврат в поток</span>
+        <code class="l04-cell">old = 1</code>
+        Читает <code>partial[0]</code> и <code>partial[1]</code>
+      </div>
+      <span class="l04-mean-counter-arrow" data-direction="down" aria-hidden="true"></span>
+      <div class="l04-mean-counter-state">
+        <span>Запись в ту же ячейку</span>
+        <code class="l04-cell">*done = 2</code>
+      </div>
+    </div>
+    <p class="l04-caption"><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/memory_model.html#data-races" target="_blank" rel="external noopener" title="NVIDIA: как release и acquire упорядочивают доступ к данным"><code>acq_rel</code></a> — это <code>acquire</code> и <code>release</code> в одном <code>fetch_add</code>. <code>release</code> связывает запись суммы <strong>до прибавления</strong> с новой отметкой в счётчике. Когда второй блок читает эту отметку (<code>old = 1</code>), <code>acquire</code> даёт гарантию: читая сумму <strong>после прибавления</strong>, блок получит значение, записанное первым блоком, а не начальный ноль.</p>
+    <p class="l04-caption">Чтобы вспомнить, как связаны запись и чтение, <a href="../tensor-fences/index.html#atomic-fence-guide" target="_blank" rel="noopener">посмотри разбор <code>release</code> и <code>acquire</code> в лекции 4</a>. Там те же гарантии дают отдельные fence.</p>
+  </li>
+
+  <li class="l04-stage" data-kind="out">
+    <h3 class="l04-stage-label">Сборка среднего</h3>
+    <div class="l04-mean-center l04-mean-result">
+      <div class="l04-pair l04-compact">
+        <div><code>partial[0]</code><br><strong class="l04-cell">128</strong></div>
+        <div><code>partial[1]</code><br><strong class="l04-cell">256</strong></div>
+      </div>
+      <svg class="l04-mean-arrows l04-wire" viewBox="0 0 240 26" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <path d="M60 1 105 23 M96 22 105 23 101 15" vector-effect="non-scaling-stroke"/>
+        <path d="M180 1 135 23 M139 15 135 23 144 22" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <h4>Блок с <code>old == 1</code> складывает обе суммы</h4>
+      <div class="l04-wire" aria-hidden="true">↓</div>
+      <strong class="l04-cell" data-focus><span class="sr-only">Среднее: </span>384 / 8 = 48</strong>
+    </div>
+  </li>
+</ol>
+<style>
+  .l04-flow.l04-mean-flow { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, .9fr); }
+  .l04-mean-center { text-align: center; }
+  .l04-mean-center h4 { margin: 0; }
+  .l04-mean-input, .l04-mean-result { max-width: 20rem; margin-inline: auto; }
+  .l04-mean-input { gap: .45rem; }
+  .l04-mean-slot { font-size: .78rem; }
+  .l04-mean-slot span { white-space: nowrap; }
+  .l04-mean-slot code { font: inherit; }
+  .l04-mean-tile { margin: .35em auto 0; border-collapse: collapse; font: 700 1.08rem var(--mono); }
+  #scheme .l04-mean-flow .l04-mean-tile td {
+    box-sizing: border-box; inline-size: clamp(2.5rem, 4vw, 3.25rem); block-size: clamp(2.5rem, 4vw, 3.25rem);
+    border: 1px solid currentColor; padding: 0; vertical-align: middle; background: var(--paper);
+  }
+  .l04-mean-counter {
+    display: grid; grid-template-columns: minmax(0, 1fr) 1.4rem minmax(0, 1fr); align-items: center;
+    max-width: 30rem; margin: .65rem auto; font: .875rem/1.35 system-ui, sans-serif; text-align: center;
+  }
+  .l04-mean-counter :is(.l04-mean-counter-state, .l04-mean-counter-call, [data-direction="down"]) { grid-column: 1; }
+  .l04-mean-counter [data-direction="right"] { grid-column: 2; }
+  .l04-mean-counter-old { grid-column: 3; }
+  .l04-mean-counter :is(.l04-mean-counter-state, .l04-mean-counter-call, .l04-mean-counter-old) {
+    display: grid; justify-items: center; gap: .2rem; padding: .4rem .25rem;
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  .l04-mean-counter .l04-mean-counter-state { background: var(--purple-wash); }
+  .l04-mean-counter .l04-mean-counter-old { border-style: dashed; }
+  .l04-mean-counter-call { align-self: stretch; align-content: center; }
+  .l04-mean-counter code:not(.l04-cell) { font: .85em/1.4 var(--mono); white-space: nowrap; }
+  .l04-mean-counter-arrow { position: relative; color: var(--purple-ink); }
+  .l04-mean-counter-arrow::before, .l04-mean-counter-arrow::after { content: ''; position: absolute; }
+  .l04-mean-counter-arrow::after { width: .35rem; height: .35rem; border: solid currentColor; border-width: 0 2px 2px 0; }
+  .l04-mean-counter-arrow[data-direction="down"] { height: 1.1rem; }
+  .l04-mean-counter-arrow[data-direction="down"]::before { inset: 0 auto 3px 50%; border-left: 2px solid; transform: translateX(-50%); }
+  .l04-mean-counter-arrow[data-direction="down"]::after { bottom: 4px; left: 50%; transform: translateX(-50%) rotate(45deg); }
+  .l04-mean-counter-arrow[data-direction="right"]::before { inset: 0 3px auto 0; border-top: 2px solid; transform: translateY(-50%); }
+  .l04-mean-counter-arrow[data-direction="right"]::after { right: 4px; top: 0; transform: translateY(-50%) rotate(-45deg); }
+  .l04-mean-result .l04-pair { gap: 0; }
+  .l04-mean-result .l04-pair code { font-size: .76rem; }
+  .l04-mean-arrows { display: block; width: 100%; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 2; }
+  .l04-mean-fetch { max-inline-size: 78ch; }
+  .l04-mean-fetch h3 code { font: inherit; font-family: var(--mono); }
+  @media (max-width: 820px) {
+    .l04-flow.l04-mean-flow { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Код: второй участник атомарного счётчика собирает ответ</h2>
+<div class="actions"><a href="tensor-mean.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается. upload(ptr) переносит n элементов с CPU в буфер GPU. download(ptr) переносит n элементов из буфера GPU по адресу ptr на CPU. После возврата данные можно читать.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>tensor_mean(input, partial, done, mean)</code></dt><dd>Ядро принимает четыре адреса на GPU: input указывает на исходные числа, partial — на две ячейки под суммы, done — на общий счётчик, mean — на одну ячейку под среднее.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>cuda::atomic_ref&lt;T, Scope&gt;</code></dt><dd>Даёт атомарный доступ к уже существующему объекту типа T. Scope задаёт, между какими потоками действуют гарантии атомарности и упорядочения.</dd></div><div><dt><code>fetch_add(delta, order)</code></dt><dd>Атомарно прибавляет delta к значению объекта и возвращает значение до прибавления. order задаёт порядок доступа к памяти для этой операции.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-29">Строка 29</a>: Начни с конфигурации запуска: найди, где задаём два блока и один поток в каждом.</p><p><a href="#line-7">Строка 7</a>: Проследи индекс для блока 1: откуда начинаются его четыре числа и в какую ячейку попадёт сумма строкой ниже?</p><p><a href="#line-25">Строка 25</a>: Найди начальное значение done. От него зависит, какие два значения вернёт fetch_add.</p><p><a href="#line-11">Строка 11</a>: Посмотри на *done: у потоков свои atomic_ref, но оба привязаны к одной ячейке. thread_scope_device охватывает оба блока; области одного блока здесь не хватит.</p><p><a href="#line-12">Строка 12</a>: Сравни old с новым значением done. Проследи, как release и acquire связывают запись суммы с её чтением.</p><p><a href="#line-14">Строка 14</a>: Проверь оба значения old: кто пишет среднее и что делает поток с old == 0?</p><p><a href="#line-31">Строка 31</a>: Найди, где CPU ждёт ядро. Сравни это ожидание с обменом данными между блоками внутри ядра.</p><p><a href="#line-47">Строка 47</a>: Посмотри, что проверяем кроме среднего и откуда взялись эталонные числа.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общий заголовок примеров." data-how="Из support.cuh берём DeviceBuffer для буферов, check для проверки статусов CUDA и report для вывода итога." data-why="Не повторяем в листинге код выделения памяти и обработки ошибок."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2" data-what="Подключаем атомики CUDA C++." data-how="Из &lt;cuda/atomic&gt; берём cuda::atomic_ref и имена области действия и порядка памяти." data-why="В этом примере одной атомарной операцией меняем счётчик и упорядочиваем доступ к partial."><span class="line-no" aria-hidden="true">2</span><span class="src">#include &lt;cuda/atomic&gt;</span></span>
+<span class="source-line" id="line-3"><span class="line-no" aria-hidden="true">3</span><span class="src"></span></span>
+<span class="source-line" id="line-4" data-what="Объявляем ядро для среднего по двум тайлам." data-how="__global__ отмечает функцию, которую в этом примере запускаем с CPU, а выполняем на GPU. Все четыре указателя ведут в память GPU." data-why="Ядро не возвращает значение: частичные суммы, счётчик и среднее оставляем в выходных буферах."><span class="line-no" aria-hidden="true">4</span><span class="src">__global__ void tensor_mean(const int* input, int* partial, unsigned* done, float* mean) {</span></span>
+<span class="source-line" id="line-5" data-what="Выбираем тайл по номеру блока." data-how="blockIdx.x — индекс блока вдоль оси x сетки: 0 или 1. threadIdx.x здесь не различает тайлы: он равен нулю в обоих блоках." data-why="По одному и тому же номеру находим четыре входных числа и ячейку для их суммы."><span class="line-no" aria-hidden="true">5</span><span class="src">    const int tile = blockIdx.x;</span></span>
+<span class="source-line" id="line-6" data-what="Начинаем локальную сумму с нуля." data-how="У каждого потока свой int sum." data-why="Первый элемент можно прибавить точно так же, как остальные."><span class="line-no" aria-hidden="true">6</span><span class="src">    int sum = 0;</span></span>
+<span class="source-line key" id="line-7" data-what="Складываем четыре числа своего тайла." data-how="tile * 4 пропускает предыдущие тайлы, i выбирает одно из четырёх чисел текущего тайла. Например, блок 1 читает input[4]–input[7]." data-why="Один поток собирает всю сумму тайла простым циклом, без дерева редукции."><span class="line-no" aria-hidden="true">7</span><span class="src">    for (int i = 0; i &lt; 4; ++i) sum += input[tile * 4 + i];</span></span>
+<span class="source-line" id="line-8" data-what="Записываем частичную сумму в глобальную память." data-how="Блок 0 пишет partial[0] = 128, блок 1 — partial[1] = 256." data-why="Запись должна стоять перед fetch_add: его release публикует уже записанную сумму."><span class="line-no" aria-hidden="true">8</span><span class="src">    partial[tile] = sum;</span></span>
+<span class="source-line" id="line-9"><span class="line-no" aria-hidden="true">9</span><span class="src"></span></span>
+<span class="source-line" id="line-10" data-what="Комментарий о связи записи и чтения partial." data-how="Release у первого fetch_add и acquire у второго связывают запись первой суммы с её чтением." data-why="Одной атомарности счётчика недостаточно, чтобы безопасно читать неатомарную сумму другого блока."><span class="line-no" aria-hidden="true">10</span><span class="src comment">    // Release публикует partial; acquire у второго участника видит первую сумму.</span></span>
+<span class="source-line key" id="line-11" data-what="Создаём атомарную ссылку на счётчик." data-how="У каждого потока свой counter, но оба ссылаются на одну и ту же ячейку *done типа unsigned. Область device охватывает оба блока на этом GPU." data-why="Области block было бы недостаточно: участники находятся в разных блоках."><span class="line-no" aria-hidden="true">11</span><span class="src">    cuda::atomic_ref&lt;unsigned, cuda::thread_scope_device&gt; counter(*done);</span></span>
+<span class="source-line key" id="line-12" data-what="Атомарно увеличиваем done и сохраняем прежнее значение." data-how="Прибавляем 1: done меняется с 0 на 1 и затем на 2, а old равен 0 у первого и 1 у второго. acq_rel совмещает release и acquire." data-why="Второй вызов читает единицу, записанную первым, и благодаря acquire видит сумму, записанную до release первого. Одного relaxed хватило бы для счётчика, но не для чтения чужой суммы."><span class="line-no" aria-hidden="true">12</span><span class="src">    const unsigned old = counter.fetch_add(1, cuda::memory_order_acq_rel);</span></span>
+<span class="source-line" id="line-13" data-what="Комментарий о том, кто может стать вторым." data-how="old == 1 означает второй fetch_add, а не blockIdx.x == 1." data-why="Код не зависит от того, в каком порядке GPU выполняет блоки."><span class="line-no" aria-hidden="true">13</span><span class="src comment">    // old == 1 получает любой из блоков: порядок их выполнения не задан.</span></span>
+<span class="source-line key" id="line-14" data-what="Записываем среднее только из потока с old == 1." data-how="Складываем partial[0] и partial[1] и делим на 8.0f, число входных элементов. Свою сумму поток уже записал, чужую может читать благодаря acquire на строке 12." data-why="В mean пишет только один поток. Поток с old == 0 пропускает запись и не ждёт."><span class="line-no" aria-hidden="true">14</span><span class="src">    if (old == 1) *mean = (partial[0] + partial[1]) / 8.0f;</span></span>
+<span class="source-line" id="line-15" data-what="Конец тела ядра." data-how="Оба потока заканчивают работу после условия на строке 14." data-why="Сама скобка не добавляет барьер: для чтения первой суммы не нужно ждать выхода другого блока."><span class="line-no" aria-hidden="true">15</span><span class="src">}</span></span>
+<span class="source-line" id="line-16"><span class="line-no" aria-hidden="true">16</span><span class="src"></span></span>
+<span class="source-line" id="line-17" data-what="Начинаем управляющую часть на CPU." data-how="В main готовим буферы, запускаем ядро и сверяем значения, скопированные с GPU." data-why="Отделяем обмен между блоками от ожидания результата на CPU."><span class="line-no" aria-hidden="true">17</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-18" data-what="Комментарий о форме данных и размере запуска." data-how="В тензоре два тайла 2×2; каждому назначаем блок из одного потока." data-why="Этот запуск показывает обмен между блоками, а не быструю редукцию большого тензора."><span class="line-no" aria-hidden="true">18</span><span class="src comment">    // Тензор 2×2×2: одна плитка 2×2 на блок, один поток на плитку.</span></span>
+<span class="source-line" id="line-19" data-what="Задаём восемь элементов тензора." data-how="Плоский массив на CPU: сначала идут строки тайла 0, затем строки тайла 1. Например, tensor[6] = 68 — тайл 1, строка 1, столбец 0." data-why="Из этих же входных данных GPU и CPU независимо получат суммы и среднее."><span class="line-no" aria-hidden="true">19</span><span class="src">    const int tensor[] = {20, 28, 36, 44, 52, 60, 68, 76};</span></span>
+<span class="source-line" id="line-20" data-what="Выделяем вход и место для частичных сумм на GPU." data-how="В DeviceBuffer&lt;int&gt; передаём число элементов: восемь для input и два для partial. Помощник пересчитывает размер в байты для cudaMalloc." data-why="Блоки читают общий вход, но для каждой суммы нужна своя ячейка."><span class="line-no" aria-hidden="true">20</span><span class="src">    DeviceBuffer&lt;int&gt; input(8), partial(2);</span></span>
+<span class="source-line" id="line-21" data-what="Выделяем одну ячейку под счётчик готовности." data-how="done содержит один unsigned в глобальной памяти GPU; обе атомарные ссылки будут указывать на эту ячейку." data-why="Счётчик хранит число публикаций, а не сами суммы."><span class="line-no" aria-hidden="true">21</span><span class="src">    DeviceBuffer&lt;unsigned&gt; done(1);</span></span>
+<span class="source-line" id="line-22" data-what="Выделяем место для среднего." data-how="DeviceBuffer&lt;float&gt;(1) резервирует место для одного float на GPU, не задавая начального значения." data-why="Среднее одно на весь тензор, а не по одному на каждый тайл."><span class="line-no" aria-hidden="true">22</span><span class="src">    DeviceBuffer&lt;float&gt; mean(1);</span></span>
+<span class="source-line" id="line-23" data-what="Копируем исходные числа на GPU." data-how="input.upload(tensor) вызывает cudaMemcpy в направлении CPU → GPU и переносит восемь int — весь выделенный input." data-why="Ядро получит оба тайла, а исходный tensor на CPU останется для независимого сравнения."><span class="line-no" aria-hidden="true">23</span><span class="src">    input.upload(tensor);</span></span>
+<span class="source-line" id="line-24" data-what="Обнуляем обе ячейки partial." data-how="В cudaMemset передаём адрес начала буфера, нулевой байт и длину 2 * sizeof(int) в байтах. check проверяет статус вызова." data-why="Задаём начальное состояние. Каждый блок всё равно перезапишет свою ячейку перед тем, как увеличить счётчик."><span class="line-no" aria-hidden="true">24</span><span class="src">    check(cudaMemset(partial.data, 0, 2 * sizeof(int)));</span></span>
+<span class="source-line key" id="line-25" data-what="Сбрасываем счётчик до запуска." data-how="Обнуляем sizeof(unsigned) байт по адресу done.data. Запуск ядра в очереди по умолчанию идёт после обнуления в той же очереди." data-why="При старте с нуля первый fetch_add вернёт 0, а второй — 1; только второй поток запишет среднее."><span class="line-no" aria-hidden="true">25</span><span class="src">    check(cudaMemset(done.data, 0, sizeof(unsigned)));</span></span>
+<span class="source-line" id="line-26" data-what="Задаём признак ещё не записанного среднего." data-how="unset — значение -1.0f на CPU, не равное ожидаемым 48." data-why="Если сборщик не запишет результат, проверка не примет начальное значение за правильный ответ."><span class="line-no" aria-hidden="true">26</span><span class="src">    const float unset = -1.0f;</span></span>
+<span class="source-line" id="line-27" data-what="Записываем контрольное значение среднего на GPU." data-how="mean.upload(&amp;unset) копирует один float со значением −1: CPU → GPU." data-why="Маркер нужен именно в буфере GPU: позже download прочитает содержимое этого буфера, а не локальный unset."><span class="line-no" aria-hidden="true">27</span><span class="src">    mean.upload(&amp;unset);</span></span>
+<span class="source-line" id="line-28"><span class="line-no" aria-hidden="true">28</span><span class="src"></span></span>
+<span class="source-line key" id="line-29" data-what="Запускаем два блока по одному потоку." data-how="В &lt;&lt;&lt;2, 1&gt;&gt;&gt; задаём число блоков и потоков в блоке, через .data передаём четыре адреса GPU. Запуск ставится в очередь, не дожидаясь окончания ядра." data-why="Протокол рассчитан на два обновления счётчика, по одному от единственного потока каждого блока."><span class="line-no" aria-hidden="true">29</span><span class="src">    tensor_mean&lt;&lt;&lt;2, 1&gt;&gt;&gt;(input.data, partial.data, done.data, mean.data);</span></span>
+<span class="source-line" id="line-30" data-what="Проверяем последний статус CUDA сразу после запуска." data-how="cudaGetLastError возвращает последнюю ошибку CUDA в текущем потоке CPU или cudaSuccess и сбрасывает сохранённый статус. check завершает программу при ошибке." data-why="Так можем обнаружить ошибку запуска без ожидания ядра. Завершение работы проверяем следующей строкой."><span class="line-no" aria-hidden="true">30</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line key" id="line-31" data-what="На CPU ждём окончания работы GPU." data-how="cudaDeviceSynchronize ждёт ранее поставленную работу на текущем устройстве; через check проверяем статус ожидания, в том числе ошибки выполнения ядра." data-why="Только после завершения переходим к чтению результатов. Это ожидание не синхронизирует блоки внутри ядра."><span class="line-no" aria-hidden="true">31</span><span class="src">    check(cudaDeviceSynchronize());</span></span>
+<span class="source-line" id="line-32"><span class="line-no" aria-hidden="true">32</span><span class="src"></span></span>
+<span class="source-line" id="line-33" data-what="Готовим две ячейки для сумм на CPU." data-how="Массив sums[2] получит содержимое partial при download ниже." data-why="Проверяем оба тайла по отдельности, а не только их общее среднее."><span class="line-no" aria-hidden="true">33</span><span class="src">    int sums[2];</span></span>
+<span class="source-line" id="line-34" data-what="Готовим значение счётчика на CPU." data-how="completed начинается с нуля и затем будет заменён данными из done." data-why="Проверим, что ядро выполнило ровно две публикации."><span class="line-no" aria-hidden="true">34</span><span class="src">    unsigned completed = 0;</span></span>
+<span class="source-line" id="line-35" data-what="Готовим значение среднего на CPU." data-how="average начинается с unset и затем получает данные из mean." data-why="Сравним реально скопированный ответ с независимым результатом CPU."><span class="line-no" aria-hidden="true">35</span><span class="src">    float average = unset;</span></span>
+<span class="source-line" id="line-36" data-what="Копируем обе частичные суммы на CPU." data-how="partial.download(sums) вызывает cudaMemcpy в направлении GPU → CPU на весь размер partial: два int." data-why="Теперь можем сравнить результат каждого тайла с его эталоном."><span class="line-no" aria-hidden="true">36</span><span class="src">    partial.download(sums);</span></span>
+<span class="source-line" id="line-37" data-what="Копируем итоговый счётчик на CPU." data-how="done.download(&amp;completed) копирует один unsigned: GPU → CPU, в переменную completed." data-why="Сверяем, что было два прибавления; во время работы ядра CPU счётчик не опрашивает."><span class="line-no" aria-hidden="true">37</span><span class="src">    done.download(&amp;completed);</span></span>
+<span class="source-line" id="line-38" data-what="Копируем среднее на CPU." data-how="mean.download(&amp;average) копирует один float: GPU → CPU, в переменную average." data-why="Сверяем содержимое буфера после запуска, даже если ядро оставило там начальное значение."><span class="line-no" aria-hidden="true">38</span><span class="src">    mean.download(&amp;average);</span></span>
+<span class="source-line" id="line-39"><span class="line-no" aria-hidden="true">39</span><span class="src"></span></span>
+<span class="source-line" id="line-40" data-what="Комментарий перед независимой проверкой на CPU." data-how="Ниже заново считаем обе суммы и среднее из исходного tensor, а счётчик сравниваем с числом тайлов." data-why="Результаты GPU не участвуют в построении эталона."><span class="line-no" aria-hidden="true">40</span><span class="src comment">    // CPU независимо проверяет обе частичные суммы, счётчик и среднее.</span></span>
+<span class="source-line" id="line-41" data-what="Обнуляем эталонные суммы на CPU." data-how="expected[2] хранит две суммы плиток; total накапливает все восемь элементов." data-why="Эталон строится из входных чисел, без чтения вычисленных GPU сумм."><span class="line-no" aria-hidden="true">41</span><span class="src">    int expected[2] = {}, total = 0;</span></span>
+<span class="source-line" id="line-42" data-what="Обходим все восемь исходных чисел на CPU." data-how="Индекс i последовательно проходит значения от 0 до 7." data-why="За один проход накапливаем и две суммы тайлов, и общую сумму."><span class="line-no" aria-hidden="true">42</span><span class="src">    for (int i = 0; i &lt; 8; ++i) {</span></span>
+<span class="source-line" id="line-43" data-what="Прибавляем элемент к эталону его тайла." data-how="Целочисленное i / 4 равно 0 для первых четырёх элементов и 1 для следующих; получаем expected = [128, 256]." data-why="Так у каждой ячейки partial есть свой эталон."><span class="line-no" aria-hidden="true">43</span><span class="src">        expected[i / 4] += tensor[i];</span></span>
+<span class="source-line" id="line-44" data-what="Накапливаем общую сумму на CPU." data-how="Каждый tensor[i] прибавляется к total; после цикла total = 384." data-why="Получаем эталон среднего независимо от результата GPU."><span class="line-no" aria-hidden="true">44</span><span class="src">        total += tensor[i];</span></span>
+<span class="source-line" id="line-45" data-what="Конец цикла на CPU." data-how="После последней итерации в expected две суммы, а в total — общая." data-why="Ниже делим уже полную сумму, а не промежуточную."><span class="line-no" aria-hidden="true">45</span><span class="src">    }</span></span>
+<span class="source-line" id="line-46" data-what="Вычисляем эталон среднего." data-how="Делим total = 384 на 8.0f и получаем cpu_mean = 48." data-why="Делитель — число элементов тензора, а не число блоков."><span class="line-no" aria-hidden="true">46</span><span class="src">    const float cpu_mean = total / 8.0f;</span></span>
+<span class="source-line key" id="line-47" data-what="Сверяем обе частичные суммы." data-how="Сравниваем sums[0] и sums[1] с независимо рассчитанными expected[0] и expected[1]; условие продолжается на следующей строке." data-why="Ошибки двух тайлов могут компенсироваться в среднем, поэтому проверяем каждую сумму."><span class="line-no" aria-hidden="true">47</span><span class="src">    const bool ok = sums[0] == expected[0] &amp;&amp; sums[1] == expected[1] &amp;&amp;</span></span>
+<span class="source-line" id="line-48" data-what="Проверяем число публикаций и среднее." data-how="Дополнительно требуем completed == 2 и average == cpu_mean. Все условия соединены через &amp;&amp;; на этих малых целых среднее 48 представимо точно." data-why="PASS возможен только при верных partial, done и mean одновременно."><span class="line-no" aria-hidden="true">48</span><span class="src">                    completed == 2 &amp;&amp; average == cpu_mean;</span></span>
+<span class="source-line" id="line-49" data-what="Печатаем результаты, полученные с GPU." data-how="В формате ставим %d для двух int, %u для unsigned и %g для среднего; значения передаём на следующей строке." data-why="Можно сверить реальный вывод с данными на схеме; индекс сборщика здесь не печатается."><span class="line-no" aria-hidden="true">49</span><span class="src">    std::printf(&quot;partial = [%d, %d], done = %u, mean = %g\n&quot;,</span></span>
+<span class="source-line" id="line-50" data-what="Передаём printf две суммы, счётчик и среднее." data-how="Берём значения на CPU после download на строках 36–38." data-why="Даже при FAIL увидим, какие значения скопировали с GPU."><span class="line-no" aria-hidden="true">50</span><span class="src">                sums[0], sums[1], completed, average);</span></span>
+<span class="source-line" id="line-51" data-what="Печатаем независимый эталон CPU." data-how="Формат содержит две эталонные суммы и среднее; done = 2 здесь — ожидаемое число участников, а не повторное чтение GPU." data-why="Рядом с фактическим выводом виден эталон для сверки."><span class="line-no" aria-hidden="true">51</span><span class="src">    std::printf(&quot;CPU: partial = [%d, %d], done = 2, mean = %g\n&quot;,</span></span>
+<span class="source-line" id="line-52" data-what="Передаём printf две эталонные суммы и среднее." data-how="Берём expected[0], expected[1] и cpu_mean, вычисленные из исходного tensor." data-why="Печатаем значения в том же порядке, что и для GPU, чтобы их было легко сравнить."><span class="line-no" aria-hidden="true">52</span><span class="src">                expected[0], expected[1], cpu_mean);</span></span>
+<span class="source-line" id="line-53" data-what="Возвращаем итог проверки всех результатов." data-how="report(ok) печатает PASS и возвращает EXIT_SUCCESS при true; иначе печатает FAIL и возвращает EXIT_FAILURE." data-why="Код завершения позволяет проверить результат запуска, не разбирая напечатанные строки."><span class="line-no" aria-hidden="true">53</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-54" data-what="Конец main." data-how="При обычном выходе из main деструкторы DeviceBuffer вызывают cudaFree для всех четырёх буферов." data-why="К этому моменту ядро и копии завершены; память больше не нужна."><span class="line-no" aria-hidden="true">54</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запуск: сверь обе суммы, счётчик и среднее</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>partial = [128, 256], done = 2, mean = 48
+CPU: partial = [128, 256], done = 2, mean = 48
+PASS</code></pre>
+<p class="l04-result">Сверь GPU с независимым расчётом CPU: partial = [128, 256], done = 2, mean = 48 и PASS. Число 48 — среднее восьми элементов, не время работы. Вывод не сообщает, какой блок стал сборщиком: это может быть блок 0 или блок 1. В этом учебном ядре один поток на тайл, без дерева редукции и без spin-ожидания.</p><figure class="l04-after-result"><img src="media/tinkov.jpg" alt="Мем с Тиньковым и фразой про 48 часов" loading="lazy"></figure></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://en.cppreference.com/w/cpp/atomic/atomic_ref/fetch_add.html" target="_blank" rel="noopener">cppreference: fetch_add — новое значение и что возвращается</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html#c-std-atomic-like-atomics" target="_blank" rel="noopener">NVIDIA: атомарное прибавление с областью device</a></li><li><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/memory_model.html#thread-scopes" target="_blank" rel="noopener">CUDA C++ memory model: области действия потоков, включая device</a></li><li><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/memory_model.html#data-races" target="_blank" rel="noopener">CUDA C++ memory model: гонки данных и правила release/acquire</a></li><li><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic_ref.html#cuda-atomic-ref" target="_blank" rel="noopener">cuda::atomic_ref: атомарные операции над существующим объектом</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a><a href="../tensor-fences/index.html" target="_blank" rel="noopener">Посмотри второй способ →</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>

@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Считаем среднее тензора с fence · Лекция 04 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="../lesson04.css">
+</head>
+<body>
+<main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list">
+<li><a href="../../../index.html">Курс CUDA</a></li>
+<li><a href="../../index.html">Лекции</a></li>
+<li><a href="../index.html">Лекция 04</a></li><li><span aria-current="page">Считаем среднее тензора с fence</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы примера"><a href="#scheme">Схема</a>
+<a href="#code">Код</a><a href="#run">Запуск</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 04</p>
+<h1>Считаем среднее тензора с fence</h1><p class="lead">Дан тензор 2×2×2. Посчитай среднее всех восьми элементов за один запуск CUDA-ядра.</p></header>
+<article class="lesson-unit">
+<section class="flow" id="scheme" aria-labelledby="scheme-title">
+<h2 id="scheme-title">Задача и решение</h2>
+<div class="flow-figure"><div class="l04-fences" id="fences-blocks">
+  <section class="fg-section" id="tensor-problem" data-fence-guide aria-labelledby="fg-problem-title">
+    <h3 id="fg-problem-title">Две плитки, один результат</h3>
+    <figure class="fg-goal">
+      <div class="fg-tiles">
+        <div class="fg-card" data-guide-tile>
+          <strong>Первая плитка</strong>
+          <table aria-label="Первая плитка 2 на 2"><tbody><tr><td>20</td><td>28</td></tr><tr><td>36</td><td>44</td></tr></tbody></table>
+          <span class="fg-arrow fg-arrow--down" aria-hidden="true"></span>
+          <span class="fg-owner" data-guide-block>Блок 0</span>
+        </div>
+        <div class="fg-card" data-guide-tile>
+          <strong>Вторая плитка</strong>
+          <table aria-label="Вторая плитка 2 на 2"><tbody><tr><td>52</td><td>60</td></tr><tr><td>68</td><td>76</td></tr></tbody></table>
+          <span class="fg-arrow fg-arrow--down" aria-hidden="true"></span>
+          <span class="fg-owner" data-guide-block>Блок 1</span>
+        </div>
+      </div>
+      <span class="fg-join" aria-hidden="true"></span>
+      <span class="fg-arrow fg-arrow--down" aria-hidden="true"></span>
+      <div class="fg-cell fg-cell--data fg-goal-result" data-guide-goal><strong>Одно среднее</strong><small>Сумма всех чисел / 8</small></div>
+    </figure>
+    <p class="fg-intro fg-task-question">Каждый блок складывает только свою плитку. <strong>Кто соберёт общий ответ, если блоки могут закончить расчёт в любом порядке?</strong></p>
+  </section>
+
+  <details class="fg-theory" id="atomic-fence-theory">
+    <summary id="atomic-fence-guide">Как работают атомики, флаги и fence</summary>
+    <div class="fg-theory-body">
+      <section class="fg-section" id="handoff-task" data-fence-guide aria-labelledby="fg-handoff-title">
+        <h3 id="fg-handoff-title">Задача: передать число между двумя потоками</h3>
+        <p class="fg-intro">Поток А записывает число в общую память. Поток Б должен забрать именно новую запись.</p>
+        <div class="fg-pair fg-panel-pair">
+          <figure class="fg-card" data-guide-target>
+            <figcaption>Что хотим получить</figcaption>
+            <div class="fg-flow fg-flow--three">
+              <div class="fg-cell fg-cell--data"><small>А запишет</small><b>100</b></div>
+              <span class="fg-arrow" aria-hidden="true"></span>
+              <div class="fg-cell fg-cell--data"><small>Общая ячейка</small><b>100</b><small>Было: <span data-guide-initial>0</span></small></div>
+              <span class="fg-arrow" aria-hidden="true"></span>
+              <div class="fg-cell fg-cell--data"><small>Б читает</small><b>100</b></div>
+            </div>
+          </figure>
+          <figure class="fg-card">
+            <figcaption>Доступы никак не связаны</figcaption>
+            <div class="fg-flow fg-flow--two">
+              <div class="fg-cell fg-cell--data"><small>А пишет</small><b>100</b></div>
+              <span class="fg-order-wire fg-order-wire--gap" aria-hidden="true"></span>
+              <div class="fg-cell fg-card--question"><small>Что прочитает Б?</small><b data-guide-unordered>?</b></div>
+            </div>
+            <p class="fg-note"><strong>?</strong> — нет гарантии, а не «прочитает 0». Без связи обычные запись и чтение дают гонку данных.</p>
+          </figure>
+        </div>
+      </section>
+
+      <section class="fg-section" id="flag-handoff" data-fence-guide aria-labelledby="fg-flag-title">
+        <h3 id="fg-flag-title">Флаг сообщает готовность, а не хранит данные</h3>
+        <div class="fg-flag-states" role="group" aria-label="Как пишущий поток меняет две разные ячейки">
+          <figure class="fg-card" data-guide-flag-stage>
+            <figcaption>1. До записи</figcaption>
+            <div class="fg-cell fg-cell--data"><small>Данные</small><b>0</b></div>
+            <div class="fg-cell fg-cell--signal"><small>Флаг</small><b>0</b></div>
+          </figure>
+          <figure class="fg-card" data-guide-flag-stage>
+            <figcaption>2. А записал число</figcaption>
+            <div class="fg-cell fg-cell--data"><small>Данные</small><b>100</b></div>
+            <div class="fg-cell fg-cell--signal"><small>Флаг</small><b>0</b></div>
+          </figure>
+          <figure class="fg-card" data-guide-flag-stage>
+            <figcaption>3. А подал сигнал</figcaption>
+            <div class="fg-cell fg-cell--data"><small>Данные</small><b>100</b></div>
+            <div class="fg-cell fg-cell--signal"><small>Флаг</small><b>1</b></div>
+          </figure>
+        </div>
+        <div class="fg-flag-rules" role="group" aria-label="Что следует из чтения флага">
+          <div class="fg-card"><span class="fg-tag">Прочитал 0</span> Готовность не подтверждена. Данные не читаем, даже если А их уже записал.</div>
+          <div class="fg-card"><span class="fg-tag">Прочитал 1</span> Б увидел запись флага. Можно ли читать другую ячейку, зависит от порядка памяти.</div>
+        </div>
+        <figure class="fg-flag-access" aria-labelledby="fg-flag-access-title">
+          <figcaption id="fg-flag-access-title">Почему флаг атомарный: А и Б обращаются к одной ячейке</figcaption>
+          <div class="fg-access-row"><span>Обычная запись и чтение</span><span class="fg-order-wire fg-order-wire--gap" aria-hidden="true"></span><strong>Гонка на самом флаге</strong></div>
+          <div class="fg-access-row"><span>Атомарная запись и чтение</span><span class="fg-arrow" aria-hidden="true"></span><strong>Флаг можно читать: 0 или 1</strong></div>
+        </figure>
+
+        <h4 class="fg-subtitle" id="fg-guarantee-title">Что именно гарантируют <code>release</code> и <code>acquire</code></h4>
+        <div class="fg-pair fg-panel-pair fg-guarantees">
+          <figure class="fg-card" data-guide-guarantee="release">
+            <figcaption><code>release</code> · сторона записи</figcaption>
+            <div class="fg-limits"><span>Запись <b>100</b></span><span class="fg-bound"><code>release</code></span><span>Запись флага <b>1</b></span></div>
+            <p>В публикацию входят обращения А <strong>до release</strong>, здесь — запись <b>100</b>. Обращения А после этой границы такая гарантия не покрывает.</p>
+          </figure>
+          <figure class="fg-card" data-guide-guarantee="acquire">
+            <figcaption><code>acquire</code> · сторона чтения</figcaption>
+            <div class="fg-limits"><span>Чтение флага <b>1</b></span><span class="fg-bound"><code>acquire</code></span><span>Чтение <b>100</b></span></div>
+            <p>С принятым сигналом связаны обращения Б <strong>после acquire</strong>, здесь — чтение данных. Чтение, сделанное до этой границы, она не защищает.</p>
+          </figure>
+        </div>
+        <p class="fg-key"><strong>Когда Б читает именно запись флага от А</strong> и области обеих границ и атомарных операций охватывают оба потока, обращения А до <code>release</code> предшествуют обращениям Б после <code>acquire</code> по модели памяти. Поэтому в этом обмене Б может безопасно прочитать <strong>100</strong>. Отдельный fence такой связи между потоками не создаёт.</p>
+
+        <h4 class="fg-subtitle">Одна и та же единица, разные гарантии</h4>
+        <p class="fg-time-key"><span class="fg-arrow fg-arrow--down" aria-hidden="true"></span> Сверху вниз — действия каждого потока. Поперечная стрелка соединяет запись флага с чтением именно этой записи. Обе операции над флагом атомарные, с порядком <code>relaxed</code>.</p>
+        <div class="fg-pair fg-flag-cases">
+          <figure class="fg-card" data-flag-case="paired">
+            <figcaption>С <code>release</code> и <code>acquire</code></figcaption>
+            <div class="fg-time">
+              <div class="fg-time-row fg-time-head"><strong class="fg-left">Поток А</strong><strong class="fg-right">Поток Б</strong></div>
+              <div class="fg-time-row"><div class="fg-cell fg-cell--data fg-left" data-guide-event="write"><small>Записал данные</small><b>100</b></div></div>
+              <div class="fg-time-row"><div class="fg-bound fg-left" data-guide-boundary="release"><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic/atomic_thread_fence.html#cuda-atomic-atomic-thread-fence" target="_blank" rel="external noopener"><code>release</code></a><small>Запись до сигнала</small></div></div>
+              <div class="fg-time-row fg-signal-row"><div class="fg-cell fg-cell--signal fg-left" data-guide-event="send"><small>Запись флага</small><b data-guide-flag-value>1</b></div><span class="fg-arrow" aria-hidden="true"></span><div class="fg-cell fg-cell--signal fg-right" data-guide-event="receive"><small>Чтение флага</small><b data-guide-flag-value>1</b></div></div>
+              <div class="fg-time-row"><div class="fg-bound fg-right" data-guide-boundary="acquire"><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic/atomic_thread_fence.html#cuda-atomic-atomic-thread-fence" target="_blank" rel="external noopener"><code>acquire</code></a><small>Чтение после сигнала</small></div></div>
+              <div class="fg-time-row"><div class="fg-cell fg-cell--data fg-right" data-guide-event="read"><small>Чтение данных</small><b data-guide-read-result>100</b></div></div>
+            </div>
+            <div class="fg-proof" data-guide-order="linked">
+              <span>Запись <b>100</b></span><span class="fg-order-wire" aria-hidden="true"></span><span>Чтение <b>100</b></span>
+              <strong>Связь есть: Б гарантированно читает 100</strong>
+            </div>
+          </figure>
+          <figure class="fg-card" data-flag-case="no-acquire">
+            <figcaption>Тот же флаг, без <code>acquire</code></figcaption>
+            <div class="fg-time">
+              <div class="fg-time-row fg-time-head"><strong class="fg-left">Поток А</strong><strong class="fg-right">Поток Б</strong></div>
+              <div class="fg-time-row"><div class="fg-cell fg-cell--data fg-left" data-guide-event="write"><small>Записал данные</small><b>100</b></div></div>
+              <div class="fg-time-row"><div class="fg-bound fg-left" data-guide-boundary="release"><code>release</code><small>Запись до сигнала</small></div></div>
+              <div class="fg-time-row fg-signal-row"><div class="fg-cell fg-cell--signal fg-left" data-guide-event="send"><small>Запись флага</small><b data-guide-flag-value>1</b></div><span class="fg-arrow" aria-hidden="true"></span><div class="fg-cell fg-cell--signal fg-right" data-guide-event="receive"><small>Чтение флага</small><b data-guide-flag-value>1</b></div></div>
+              <div class="fg-time-row"><div class="fg-gap fg-right"><b>Нет <code>acquire</code></b><small>Нет связи с данными</small></div></div>
+              <div class="fg-time-row"><div class="fg-cell fg-card--question fg-right" data-guide-event="read"><small>Чтение данных</small><b data-guide-read-result>?</b></div></div>
+            </div>
+            <div class="fg-proof" data-guide-order="missing">
+              <span>Запись <b>100</b></span><span class="fg-order-wire fg-order-wire--gap" aria-hidden="true"></span><span>Чтение <b>?</b></span>
+              <strong>Чтение данных было бы гонкой</strong>
+            </div>
+          </figure>
+        </div>
+        <p class="fg-key"><strong>Стрелка связывает запись и чтение флага, а не переносит 100.</strong> Через неё пара fence упорядочивает доступы к другой ячейке. Сам fence не отправляет сигнал и не ждёт другой поток.</p>
+
+        <div class="fg-pair fg-panel-pair fg-signal-extras">
+          <figure class="fg-card" data-flag-case="no-release">
+            <figcaption>А если убрать <code>release</code>?</figcaption>
+            <div class="fg-time">
+              <div class="fg-time-row"><div class="fg-mini-lane fg-left"><span>А записал <b>100</b></span><span class="fg-gap">Нет <code>release</code></span></div></div>
+              <div class="fg-time-row fg-signal-row">
+                <div class="fg-cell fg-cell--signal fg-left"><small>Запись флага</small><b data-guide-flag-value>1</b></div><span class="fg-arrow" aria-hidden="true"></span>
+                <div class="fg-cell fg-cell--signal fg-right"><small>Чтение флага</small><b data-guide-flag-value>1</b></div>
+              </div>
+              <div class="fg-time-row"><div class="fg-mini-lane fg-right"><span class="fg-bound" data-guide-boundary="acquire"><code>acquire</code></span><span>Чтение <b data-guide-read-result>?</b></span></div></div>
+            </div>
+            <p class="fg-note">Сигнал прочитан, но А не связал с ним запись данных.</p>
+          </figure>
+          <figure class="fg-card">
+            <figcaption>Как передать следующее число</figcaption>
+            <div class="fg-flow fg-flow--four" data-guide-reuse>
+              <div class="fg-cell fg-cell--signal"><b>0</b><small>Пусто</small></div><span class="fg-arrow" aria-hidden="true"></span>
+              <div class="fg-cell fg-cell--signal"><b>1</b><small>Готово</small></div><span class="fg-arrow" aria-hidden="true"></span>
+              <div class="fg-cell fg-cell--signal"><b>0</b><small>Б забрал</small></div><span class="fg-arrow" aria-hidden="true"></span>
+              <div class="fg-cell fg-cell--signal"><b>1</b><small>Новое</small></div>
+            </div>
+            <p class="fg-note">Старая 1 не подтверждает новую запись. Здесь Б сбрасывает флаг <em>после</em> чтения; А дожидается этого подтверждения перед перезаписью. Порядок памяти нужен и для обратного сигнала.</p>
+          </figure>
+        </div>
+      </section>
+
+      <section class="fg-section" id="atomic-rmw" data-fence-guide aria-labelledby="fg-atomic-title">
+        <h3 id="fg-atomic-title">Атомик: не потерять прибавку</h3>
+        <p class="fg-intro">Одна общая ячейка, в ней <strong>0</strong>. А и Б хотят прибавить по единице. На обоих рисунках первым читает А.</p>
+        <div class="fg-pair fg-atomic-cases">
+          <section class="fg-card" data-guide-increment="ordinary" aria-labelledby="fg-race-title">
+            <h4 id="fg-race-title">Раздельные чтение и запись</h4>
+            <p class="fg-note">Смотри сверху вниз, что в каждый момент хранится в общей ячейке.</p>
+            <div class="fg-race" role="group" aria-label="Пример потерянного обновления, порядок сверху вниз">
+              <div class="fg-race-row fg-time-head"><strong>Поток А</strong><strong>Общая ячейка</strong><strong>Поток Б</strong></div>
+              <div class="fg-race-row"><b class="fg-race-memory" data-guide-memory>0</b></div>
+              <div class="fg-race-row"><span class="fg-race-a">1. Взял <b data-guide-race-read>0</b></span><b class="fg-race-memory" data-guide-memory>0</b></div>
+              <div class="fg-race-row fg-race-insert"><b class="fg-race-memory" data-guide-memory>0</b><span class="fg-race-b">2. Тоже взял <b data-guide-race-read>0</b></span></div>
+              <div class="fg-race-row"><span class="fg-race-a">3. Записал 0 + 1 = <b data-guide-race-write>1</b></span><b class="fg-race-memory" data-guide-memory>1</b></div>
+              <div class="fg-race-row"><b class="fg-race-memory" data-guide-memory>1</b><span class="fg-race-b">4. Записал 0 + 1 = <b data-guide-race-write>1</b></span></div>
+            </div>
+            <p class="fg-atomic-end fg-card--question"><strong>Б прочитал 0 между чтением и записью А.</strong> Поэтому Б записал 1 поверх 1. Это иллюстрация потери прибавки, не гарантированный исход гонки данных.</p>
+          </section>
+          <section class="fg-card" data-guide-increment="atomic" aria-labelledby="fg-rmw-title">
+            <h4 id="fg-rmw-title">Два атомарных <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html#c-std-atomic-like-atomics" target="_blank" rel="external noopener"><code>fetch_add</code></a></h4>
+            <div class="fg-atomic-stack">
+              <div class="fg-memory-start">В общей ячейке: <b class="fg-race-memory" data-guide-memory>0</b></div>
+              <div class="fg-call" data-guide-atomic>
+                <div class="fg-rmw">
+                  <strong>А · одно неделимое действие</strong>
+                  <div class="fg-rmw-line"><span>Читает <b data-guide-before>0</b></span><span class="fg-arrow" aria-hidden="true"></span><span>+1</span><span class="fg-arrow" aria-hidden="true"></span><span>Пишет <b data-guide-after>1</b></span></div>
+                  <div class="fg-no-insert"><span class="fg-order-wire fg-order-wire--gap" aria-hidden="true"></span><small>Б не может вклиниться между чтением и записью</small></div>
+                </div>
+                <div class="fg-ports"><span>Вернулось А: <b data-guide-return>0</b></span><span>В ячейке: <b data-guide-memory>1</b></span></div>
+              </div>
+              <p class="fg-rmw-next">В порядке обновлений ячейки вызов Б идёт после А: Б читает уже <strong>1</strong>.</p>
+              <div class="fg-call" data-guide-atomic>
+                <div class="fg-rmw">
+                  <strong>Б · одно неделимое действие</strong>
+                  <div class="fg-rmw-line"><span>Читает <b data-guide-before>1</b></span><span class="fg-arrow" aria-hidden="true"></span><span>+1</span><span class="fg-arrow" aria-hidden="true"></span><span>Пишет <b data-guide-after>2</b></span></div>
+                </div>
+                <div class="fg-ports"><span>Вернулось Б: <b data-guide-return>1</b></span><span>В ячейке: <b data-guide-memory>2</b></span></div>
+              </div>
+            </div>
+            <p class="fg-note">Порядок мог быть обратным. Атомарность касается этой ячейки: кто бы ни был вторым, прочитает результат первого прибавления.</p>
+          </section>
+        </div>
+        <p class="fg-key"><code>counter.fetch_add(1, cuda::memory_order_relaxed)</code> уже прибавляет атомарно, но сам не упорядочивает доступы к другим ячейкам. Если через этот же вызов нужно ещё упорядочить доступы к данным, передай вторым аргументом <code>cuda::memory_order_acq_rel</code>. <code>release</code> связывает записи <strong>до вызова</strong> с новым числом в счётчике, а <code>acquire</code> — чтения <strong>после вызова</strong> с прочитанным старым числом. Если второй такой вызов прочитал запись первого и область действия охватывает оба потока, второй может читать данные, записанные первым до прибавления. <a href="../tensor-mean/index.html#mean-fetch-title" target="_blank" rel="noopener">Посмотри пример с порядком внутри <code>fetch_add</code></a>.</p>
+      </section>
+
+      <section class="fg-section" id="fence-orders" data-fence-guide aria-labelledby="fg-orders-title">
+        <h3 id="fg-orders-title">Частые вопросы об атомиках и синхронизации</h3>
+        <dl class="fg-faq">
+          <dt>Где указать режим и область?</dt>
+          <dd>
+            <p>У <code>cuda::atomic&lt;T, Scope&gt;</code> и <code>cuda::atomic_ref&lt;T, Scope&gt;</code> область — параметр типа, а режим — аргумент операции. У отдельного fence задаём оба аргумента:</p>
+            <ul data-guide-api>
+              <li><code>flag.store(<wbr>значение, режим)</code></li>
+              <li><code>flag.load(режим)</code></li>
+              <li><code>counter.fetch_add(<wbr>приращение, режим)</code></li>
+              <li><code>cuda::atomic_thread_fence(<wbr>режим, область)</code></li>
+            </ul>
+          </dd>
+          <dt>Какие есть режимы порядка памяти?</dt>
+          <dd data-guide-question="orders"><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#built-in-atomic-functions" target="_blank" rel="external noopener">NVIDIA: перечень режимов памяти</a></dd>
+          <dt>Какие есть области синхронизации?</dt>
+          <dd data-guide-question="scope">
+            <a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/memory_model.html#thread-scopes" target="_blank" rel="external noopener">NVIDIA: области действия</a> ·
+            <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#memory-fence-functions" target="_blank" rel="external noopener">Системный fence</a> ·
+            <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/memory-sync-domains.html#memory-fence-interference" target="_blank" rel="external noopener">Пример GPU → CPU</a>
+          </dd>
+          <dt>Какие ещё есть способы синхронизации?</dt>
+          <dd data-guide-question="sync"><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html#synchronization-primitives" target="_blank" rel="external noopener">NVIDIA: барьеры и fence</a></dd>
+        </dl>
+      </section>
+    </div>
+  </details>
+
+  <section class="fg-section" id="fences-done" data-fence-guide aria-labelledby="fg-program-title">
+    <h3 id="fg-program-title">Решение: кто досложит две суммы?</h3>
+    <div class="fg-pair fg-sums" role="group" aria-label="От элементов плиток к двум частичным суммам">
+      <figure class="fg-card" data-guide-calc>
+        <figcaption>Блок 0 складывает свою плитку</figcaption>
+        <span class="fg-math">20 + 28 + 36 + 44</span><span class="fg-arrow fg-arrow--down" aria-hidden="true"></span>
+        <div class="fg-cell fg-cell--data"><small>Сумма плитки</small><b data-guide-partial>128</b></div>
+      </figure>
+      <figure class="fg-card" data-guide-calc>
+        <figcaption>Блок 1 складывает свою плитку</figcaption>
+        <span class="fg-math">52 + 60 + 68 + 76</span><span class="fg-arrow fg-arrow--down" aria-hidden="true"></span>
+        <div class="fg-cell fg-cell--data"><small>Сумма плитки</small><b data-guide-partial>256</b></div>
+      </figure>
+    </div>
+    <p class="fg-intro fg-task-question">Каждый блок сначала <strong>записывает свою сумму</strong>, а потом оставляет ровно одну отметку. Нужно отличить первую отметку от второй:</p>
+    <div class="fg-pair fg-completion">
+      <figure class="fg-card" data-guide-completion="flag">
+        <figcaption>Один флаг у обоих блоков</figcaption>
+        <div class="fg-counter-line" aria-label="От нуля к единице, потом снова единица"><b>0</b><span class="fg-arrow" aria-hidden="true"></span><b>1</b><span class="fg-arrow" aria-hidden="true"></span><b>1</b></div>
+        <p class="fg-note">По 1 не отличить одну готовую сумму от двух.</p>
+      </figure>
+      <figure class="fg-card" data-guide-completion="counter">
+        <figcaption>Один атомарный счётчик</figcaption>
+        <div class="fg-counter-line" aria-label="От нуля к единице, потом к двум"><b>0</b><span class="fg-arrow" aria-hidden="true"></span><b>1</b><span class="fg-arrow" aria-hidden="true"></span><b>2</b></div>
+        <p class="fg-note">Прибавление возвращает число отметок <em>до</em> своей: 0 или 1.</p>
+      </figure>
+    </div>
+    <p class="fg-intro fg-task-question">Итог считает тот, кому прибавление вернуло <strong>1</strong>: другой блок уже записал сумму и отметился. Здесь первым отметился блок 0, но первым мог быть и блок 1.</p>
+    <figure class="fg-card fg-program">
+      <figcaption>Две дорожки, время сверху вниз. Стрелка между блоками — чтение записи счётчика.</figcaption>
+      <div class="fg-time">
+        <div class="fg-time-row fg-time-head"><strong class="fg-left">Поток блока 0</strong><strong class="fg-right">Поток блока 1</strong></div>
+        <strong class="fg-action-title" data-guide-step="7">Записать сумму</strong>
+        <div class="fg-time-row">
+          <div class="fg-cell fg-cell--data fg-left"><small>В свою ячейку</small><b data-guide-store>128</b></div>
+          <div class="fg-cell fg-cell--data fg-right"><small>В свою ячейку</small><b data-guide-store>256</b></div>
+        </div>
+        <div class="fg-time-row">
+          <div class="fg-bound fg-left" data-guide-boundary="release"><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic/atomic_thread_fence.html#cuda-atomic-atomic-thread-fence" target="_blank" rel="external noopener"><code>release</code></a><small data-guide-step="9">Упорядочить запись перед сигналом</small></div>
+          <div class="fg-bound fg-right" data-guide-boundary="release"><code>release</code><small>Своя запись тоже перед сигналом</small></div>
+        </div>
+        <div class="fg-action-title fg-program-op" id="rmw-order"><strong data-guide-step="11">Прибавить и узнать, сколько было</strong> <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html#c-std-atomic-like-atomics" target="_blank" rel="external noopener"><code>fetch_add(relaxed)</code></a></div>
+        <div class="fg-time-row fg-signal-row fg-program-signals">
+          <div class="fg-call fg-left" data-guide-atomic>
+            <div class="fg-rmw fg-counter-update">
+              <span class="fg-count-slot"><small>Было</small><b data-guide-before>0</b></span>
+              <span class="fg-count-slot fg-cell--signal" data-guide-handoff="write"><small>Стало</small><b data-guide-after>1</b></span>
+            </div>
+            <div class="fg-local-return">В поток: <b data-guide-return>0</b></div>
+          </div>
+          <span class="fg-arrow" aria-hidden="true"></span>
+          <div class="fg-call fg-right" data-guide-atomic>
+            <div class="fg-rmw fg-counter-update">
+              <span class="fg-count-slot fg-cell--signal" data-guide-handoff="read"><small>Было</small><b data-guide-before>1</b></span>
+              <span class="fg-count-slot"><small>Стало</small><b data-guide-after>2</b></span>
+            </div>
+            <div class="fg-local-return">В поток: <b data-guide-return>1</b></div>
+          </div>
+        </div>
+        <p class="fg-shared-note">Блок&nbsp;1 прочитал <strong>ту же 1</strong>, которую блок&nbsp;0 записал в общую ячейку. Это сигнал, не перенос суммы.</p>
+        <strong class="fg-action-title" data-guide-step="12">Решить, кто считает среднее</strong>
+        <div class="fg-time-row">
+          <div class="fg-decision fg-left" data-guide-choice="skip"><small>Вернулось <b>0</b></small><strong>Итог не считаю</strong><small>До меня никто не отметился.</small></div>
+          <div class="fg-decision fg-right" data-guide-choice="mean"><small>Вернулась <b>1</b></small><strong>Итог считаю я</strong><small>До меня отметился другой блок.</small></div>
+        </div>
+        <p class="fg-thought" data-guide-thought><strong>Блок 1:</strong> «Ага, другой блок уже посчитал свою сумму. Свои 256 я уже записал — досложу обе».</p>
+        <div class="fg-time-row"><div class="fg-bound fg-right" data-guide-boundary="acquire"><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic/atomic_thread_fence.html#cuda-atomic-atomic-thread-fence" target="_blank" rel="external noopener"><code>acquire</code></a><small data-guide-step="17">Упорядочить чтение после сигнала</small></div></div>
+        <div class="fg-time-row">
+          <div class="fg-program-parts fg-right" role="group" aria-label="Блок 1 читает обе суммы">
+            <div class="fg-cell fg-cell--data fg-remote-read" data-guide-remote-read><small>Чужая сумма</small><b data-guide-read-partial>128</b><small>Читаем после acquire</small></div>
+            <div class="fg-cell fg-cell--data"><small>Своя сумма</small><b data-guide-read-partial>256</b><small>Блок уже записал её сам</small></div>
+          </div>
+        </div>
+      </div>
+      <div class="fg-final">
+        <div><strong data-guide-step="18">Прочитать суммы и записать итог</strong><span class="fg-math">(128 + 256) / 8</span></div>
+        <span class="fg-arrow" aria-hidden="true"></span>
+        <span class="fg-cell fg-cell--data"><small>Среднее</small><b data-guide-mean>48</b></span>
+      </div>
+    </figure>
+    <p class="fg-note">Счётчик говорит, <strong>кто считает итог</strong>. Чужую сумму можно читать благодаря <code>release</code> перед отметкой и <code>acquire</code> после того, как второй блок прочитал эту отметку. <a href="#atomic-fence-guide">Почему работает пара fence</a>.</p>
+    <p class="fg-note"><code>thread_scope_device</code> у атомиков и fence охватывает оба блока в этом запуске на одном GPU. Это не барьер: блоки не ждут друг друга.</p>
+    <p class="fg-key"><strong>На схеме и в листинге:</strong> суммы — <code>partial</code>, ячейка счётчика — <code>done</code>, прежнее значение, которое вернулось в поток, — <code>old</code>. В «Что найти в коде» — те же подписи, что на схеме.</p>
+  </section>
+</div>
+<style>
+.l04-fences { max-inline-size: 60rem; line-height: 1.45; }
+.l04-fences code { font: inherit; font-family: var(--mono); }
+.fg-section { padding-block: .92rem 1rem; border-block-start: 1px solid var(--line); }
+.fg-section:first-child { padding-block-start: 0; border: 0; }
+.fg-section h3 { margin-block-end: .55rem; max-inline-size: 47ch; font-size: clamp(1.18rem, 1.9vw, 1.55rem); text-wrap: pretty; }
+.fg-intro { max-inline-size: 72ch; margin-block: 0 .65rem; }
+.fg-task-question { margin-block: .65rem; }
+.fg-note { max-inline-size: 76ch; margin-block-start: .46rem; color: var(--muted); font-size: .88rem; }
+.fg-key { margin-block-start: .58rem; padding-inline-start: .55rem; border-inline-start: 3px solid var(--purple-ink); font-size: .93rem; }
+.fg-subtitle { margin-block: .9rem .45rem; font-size: 1.02rem; }
+.fg-pair, .fg-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+.fg-card, .fg-cell { min-inline-size: 0; margin: 0; padding: .52rem .56rem; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); }
+.fg-card :is(figcaption, h4) { margin: 0 0 .4rem; font-size: .98rem; font-weight: 750; }
+.fg-cell { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: center; padding: .28rem .24rem; text-align: center; }
+.fg-cell b, .fg-counter-line b { font: 750 1.12rem/1.26 var(--mono); }
+.fg-cell small, .fg-bound small, .fg-gap small { color: var(--muted); font-size: .82rem; }
+.fg-cell--data { border-block-start: 3px solid var(--muted); }
+.fg-cell--signal { outline: 2px solid var(--purple-ink); outline-offset: -2px; background: var(--purple-wash); }
+.fg-card--question { border: 1px dashed var(--muted); background: var(--page); }
+.fg-arrow { position: relative; display: block; min-inline-size: 0; border-block-start: 2px solid currentColor; color: var(--purple-ink); }
+.fg-arrow::after { content: ''; position: absolute; inset-block-start: -5px; inset-inline-end: 2px; inline-size: 7px; block-size: 7px; border-block-start: 2px solid; border-inline-end: 2px solid; transform: rotate(45deg); }
+.fg-arrow--down { inline-size: .86rem; margin: .38rem 0; transform: rotate(90deg); }
+.fg-order-wire { position: relative; display: block; border-block-start: 2px solid var(--muted); }
+.fg-order-wire--gap { border-block-start-style: dashed; }
+.fg-order-wire--gap::after { content: '×' / ''; position: absolute; inset: 0 auto auto 50%; transform: translate(-50%, -55%); padding-inline: .15em; color: var(--ink); background: var(--paper); font: 750 .91rem/1 var(--mono); }
+.fg-flow { display: grid; align-items: center; gap: .25rem; --fg-wire: clamp(.7rem, 6%, 1.9rem); }
+.fg-flow--two { grid-template-columns: minmax(0, 1fr) var(--fg-wire) minmax(0, 1fr); }
+.fg-flow--three { grid-template-columns: repeat(2, minmax(0, 1fr) var(--fg-wire)) minmax(0, 1fr); align-items: stretch; }
+.fg-flow--four { --fg-wire: clamp(.62rem, 4%, 1.4rem); grid-template-columns: repeat(3, minmax(0, 1fr) var(--fg-wire)) minmax(0, 1fr); align-items: stretch; }
+.fg-flow > .fg-arrow { align-self: center; }
+.fg-mini-lane { display: grid; align-content: start; gap: .22rem; min-inline-size: 0; text-align: center; font-size: .84rem; }
+.fg-goal { display: grid; justify-items: center; max-inline-size: 32rem; margin: 0; }
+.fg-goal .fg-tiles { inline-size: 100%; }
+.fg-tiles .fg-card, .fg-sums .fg-card { display: grid; justify-items: center; align-content: space-between; gap: .22rem; text-align: center; }
+.fg-tiles .fg-card > strong, .fg-sums .fg-card figcaption { margin: 0; font-size: .88rem; }
+.fg-tiles table { inline-size: min(100%, 7rem); table-layout: fixed; border-collapse: collapse; font: 700 .97rem/1.25 var(--mono); }
+#scheme .fg-tiles table td { padding: .19rem .22rem; border: 1px solid var(--line); text-align: center; }
+.fg-owner { padding: .15rem .45rem; border-radius: 5px; background: var(--purple-wash); font-size: .86rem; }
+.fg-join { inline-size: calc(50% + .275rem); block-size: .58rem; border-inline: 2px solid var(--purple-ink); border-block-end: 2px solid var(--purple-ink); }
+.fg-goal-result { inline-size: min(100%, 11rem); }
+.fg-theory { margin-block: .2rem 1rem; border: 1px solid var(--line); border-radius: 8px; }
+.fg-theory > summary { padding: .66rem .75rem; color: var(--purple-ink); background: var(--purple-wash); border-radius: inherit; border-block-end: 1px solid transparent; cursor: pointer; font-weight: 750; }
+.fg-theory > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.fg-theory[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; border-block-end-color: var(--line); }
+.fg-theory-body { min-inline-size: 0; padding: .68rem clamp(.38rem, 1.6vw, .88rem) 0; }
+.fg-theory-body, .fg-section { scroll-margin-block-start: 1rem; }
+.fg-flag-states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .34rem; max-inline-size: 41rem; }
+.fg-flag-states > .fg-card { display: grid; grid-row: span 3; grid-template-rows: subgrid; gap: .24rem; padding-inline: clamp(.24rem, .6vw, .56rem); }
+.fg-flag-states figcaption { margin: 0; font-size: .85rem; }
+.fg-flag-rules, .fg-flag-access { display: grid; gap: .3rem; max-inline-size: 41rem; margin: .46rem 0 0; font-size: .84rem; }
+.fg-tag { display: inline-block; margin-inline-end: .16rem; padding: .03rem .24rem; border-radius: 4px; background: var(--purple-wash); font-weight: 750; }
+.fg-flag-access { margin-block-start: .65rem; }
+.fg-flag-access > figcaption { font-weight: 750; }
+.fg-access-row, .fg-proof { display: grid; grid-template-columns: minmax(0, 1fr) clamp(.9rem, 10%, 2rem) minmax(0, 1fr); gap: .24rem; align-items: center; }
+.fg-access-row { padding: .19rem 0; border-block-start: 1px solid var(--line); }
+.fg-proof { align-content: start; padding: .34rem .24rem 0; border-block-start: 1px solid var(--line); text-align: center; font-size: .86rem; }
+.fg-proof > strong { grid-column: 1 / -1; }
+.fg-time-key { display: flex; align-items: start; gap: .48rem; margin-block: .46rem .4rem; color: var(--muted); font-size: .85rem; max-inline-size: 80ch; }
+.fg-time-key .fg-arrow { flex: 0 0 .86rem; margin-block-start: .6rem; }
+.fg-time { display: grid; gap: .28rem; }
+.fg-time-row { display: grid; grid-template-columns: minmax(0, 1fr) clamp(1.05rem, 9%, 2.8rem) minmax(0, 1fr); align-items: center; gap: .26rem; min-inline-size: 0; }
+.fg-time-head { color: var(--muted); font-size: .82rem; text-align: center; }
+.fg-left { grid-column: 1; }
+.fg-right { grid-column: 3; }
+.fg-signal-row .fg-arrow { grid-column: 2; }
+.fg-bound, .fg-gap { display: grid; min-inline-size: 0; align-content: start; text-align: center; font-size: .85rem; }
+.fg-bound { border-block-start: 2px dashed var(--muted); padding-block-start: .12rem; font-weight: 750; }
+.fg-bound small { font-weight: 400; }
+.fg-gap { color: var(--muted); }
+.fg-flag-cases > .fg-card { display: grid; gap: .34rem; }
+.fg-flag-cases figcaption { margin: 0; }
+.fg-flag-cases [data-guide-event="read"] { align-self: stretch; }
+@media (min-width: 731px) {
+  .fg-flag-cases > .fg-card { grid-row: 1 / span 8; grid-template-rows: subgrid; }
+  .fg-flag-cases .fg-time { grid-row: 2 / span 6; grid-template-rows: subgrid; }
+}
+.fg-signal-extras { margin-block-start: .65rem; }
+.fg-flow--four small { font-size: .72rem; }
+.fg-guarantees p { margin-block-start: .27rem; font-size: .88rem; }
+.fg-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: .22rem; padding: .3rem; background: var(--page); text-align: center; font-size: .83rem; }
+.fg-limits b { display: block; }
+.fg-faq { max-inline-size: 74ch; margin: 0; font-size: .91rem; }
+.fg-faq dt { margin-block-start: .52rem; font-weight: 750; }
+.fg-faq dd { margin: .14rem 0 .46rem; overflow-wrap: anywhere; }
+.fg-faq ul { margin-block: .25rem 0; padding-inline-start: 1.22em; }
+.fg-atomic-cases { align-items: start; }
+.fg-race { display: grid; gap: .2rem; margin-block-start: .35rem; }
+.fg-race-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .64fr) minmax(0, 1fr); gap: .18rem; align-items: center; text-align: center; font-size: .83rem; }
+.fg-race-row > span { padding: .18rem .12rem; border: 1px solid var(--line); border-radius: 4px; background: var(--page); }
+.fg-race-a { grid-column: 1; }
+.fg-race-b { grid-column: 3; }
+.fg-race-memory { grid-column: 2; justify-self: center; min-inline-size: 2.1ch; padding: .08rem .25rem; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); }
+.fg-race-insert { padding-block: .12rem; border-block: 1px dashed var(--muted); background: var(--purple-wash); }
+.fg-memory-start, .fg-rmw-next { font-size: .85rem; }
+.fg-no-insert { display: grid; grid-template-columns: 1.15rem minmax(0, 1fr); gap: .3rem; align-items: center; margin-block-start: .3rem; border-block-start: 1px dashed var(--line); padding-block-start: .25rem; }
+.fg-no-insert small { color: var(--muted); }
+.fg-race b, .fg-rmw b, .fg-ports b { font: 750 1.04em/1.25 var(--mono); }
+.fg-atomic-end { margin-block-start: .32rem; padding: .32rem .38rem; border-radius: 4px; font-size: .86rem; }
+.fg-atomic-stack { display: grid; gap: .5rem; }
+.fg-rmw { padding: .32rem .34rem; border: 2px solid var(--purple-ink); border-radius: 6px; font-size: .86rem; }
+.fg-rmw > strong { display: block; color: var(--ink); }
+.fg-rmw-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(11px, .36fr) auto minmax(11px, .36fr) minmax(0, 1fr); align-items: center; gap: .17rem; margin-block-start: .18rem; text-align: center; }
+.fg-ports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .28rem; margin-block-start: .22rem; font-size: .83rem; }
+.fg-ports > span { padding: .18rem .32rem; border-inline-start: 2px solid var(--line); }
+.fg-ports > span:last-child { border-color: var(--purple-ink); background: var(--purple-wash); }
+.fg-math { display: block; margin-block-start: .2rem; font: 650 clamp(.79rem, 1.4vw, 1rem)/1.35 var(--mono); text-wrap: balance; }
+.fg-sums { max-inline-size: 41rem; }
+.fg-sums .fg-cell { inline-size: 100%; }
+.fg-completion { max-inline-size: 41rem; }
+.fg-counter-line { display: grid; grid-template-columns: repeat(2, minmax(1.22rem, 1.65rem) minmax(.65rem, 1.2rem)) minmax(1.22rem, 1.65rem); align-items: center; gap: .13rem; text-align: center; }
+.fg-counter-line b { padding: .14rem 0; border: 1px solid var(--line); border-radius: 5px; background: var(--page); }
+.fg-program { max-inline-size: 41rem; }
+.fg-action-title, .fg-shared-note { margin: .14rem 0; font-size: .84rem; }
+.fg-action-title { text-align: center; }
+.fg-program-op { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: .12rem .4rem; border-block-start: 1px solid var(--line); padding-block-start: .34rem; }
+.fg-program-signals .fg-call { display: grid; grid-row: 1 / span 2; grid-template-rows: subgrid; align-self: stretch; min-inline-size: 0; }
+.fg-program-signals > .fg-arrow { grid-row: 1; }
+.fg-counter-update { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: .2rem; padding: .18rem; }
+.fg-count-slot { display: grid; justify-items: center; min-inline-size: 0; padding: .18rem .06rem; border-radius: 4px; }
+.fg-count-slot small, .fg-decision small { color: var(--muted); font-size: .78rem; }
+.fg-local-return { align-self: start; text-align: center; font-size: .81rem; }
+.fg-shared-note { color: var(--muted); }
+.fg-decision { display: grid; align-self: stretch; align-content: start; gap: .08rem; padding: .26rem .28rem; border-block-start: 2px solid var(--line); text-align: center; font-size: .84rem; }
+.fg-decision[data-guide-choice="mean"], .fg-thought { background: var(--purple-wash); border-color: var(--purple-ink); }
+.fg-thought { justify-self: end; max-inline-size: max(74%, 14rem); padding: .26rem .48rem; border-inline-start: 2px solid var(--purple-ink); font-size: .87rem; }
+.fg-program-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.4rem), 1fr)); gap: .28rem; }
+.fg-program-parts .fg-cell { align-content: start; }
+.fg-remote-read { border-block-start-color: var(--purple-ink); background: var(--purple-wash); }
+.fg-final { display: grid; grid-template-columns: minmax(0, 1fr) clamp(1rem, 8%, 3rem) minmax(4.05rem, .37fr); align-items: center; gap: .35rem; margin-block-start: .5rem; padding-block-start: .42rem; border-block-start: 1px solid var(--line); font-size: .86rem; }
+@media (max-width: 730px) {
+  .fg-panel-pair, .fg-atomic-cases, .fg-flag-cases { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</div></section>
+<section class="listing" id="code" aria-labelledby="code-title">
+<header class="listing-header"><h2 id="code-title">Два fence вокруг атомарной передачи готовности</h2>
+<div class="actions"><a href="tensor-fences.zip" download>Скачать пример (.zip)</a>
+<button type="button" data-copy="cuda-code" data-copy-fallback="Не получилось скопировать. Скачай ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<section class="l04-support" aria-labelledby="support-title">
+<h3 id="support-title">Откуда имена в листинге</h3>
+<div class="l04-support-group"><h4>Наш общий код — <a href="../support.html" target="_blank" rel="noopener">support.cuh</a></h4><dl><div><dt><code>DeviceBuffer&lt;T&gt;(n)</code></dt><dd>Выделяет на GPU место под n элементов типа T, не задавая их значения. data — указатель на первый элемент. Когда объект выходит из области видимости, память освобождается. upload(ptr) переносит n элементов с CPU в буфер GPU. download(ptr) переносит n элементов из буфера GPU по адресу ptr на CPU. После возврата данные можно читать.</dd></div><div><dt><code>check(status) и report(ok)</code></dt><dd>check принимает статус CUDA: при ошибке печатает её и завершает программу. check(cudaGetLastError()) после запуска проверяет статус, но не ждёт окончания ядра. report(ok) печатает PASS или FAIL и возвращает код завершения для main.</dd></div></dl></div>
+<div class="l04-support-group"><h4>В этом файле — example.cu</h4><dl><div><dt><code>tensor_mean(input, partial, done, mean)</code></dt><dd>Наше CUDA-ядро. Читает плоский вход input на GPU и записывает две суммы в partial. Через общий счётчик done выбирает поток, который запишет среднее в mean.</dd></div></dl></div>
+
+<div class="l04-support-group"><h4>Из CUDA</h4><dl><div><dt><code>cuda::atomic_ref&lt;T, Scope&gt;</code></dt><dd>Даёт атомарный доступ к уже существующему объекту типа T в заданной области Scope. Метод fetch_add принимает приращение и порядок памяти, а возвращает значение до прибавления.</dd></div><div><dt><code>cuda::atomic_thread_fence(order, scope)</code></dt><dd>Аргумент order задаёт порядок доступов к памяти, а scope — какие потоки он может связать. В примере используем release на стороне записи и acquire на стороне чтения. Сам fence не ждёт другие потоки.</dd></div></dl></div></section>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">Что найти в коде</h3><p><a href="#line-7">Строка 7</a>: Записать сумму. Каждый блок складывает свою четвёрку и записывает результат в partial по номеру блока.</p><p><a href="#line-9">Строка 9</a>: Упорядочить запись перед сигналом. Первый аргумент fence — memory_order_release, второй — thread_scope_device. Запись в partial сделана до этой границы, поэтому её можно опубликовать через следующее прибавление к счётчику.</p><p><a href="#line-11">Строка 11</a>: Прибавить и узнать, сколько было. В общей ячейке done остаётся новое число, а в локальное old возвращается прежнее. Второй аргумент fetch_add — memory_order_relaxed: он сохраняет атомарность счётчика, но сам не связывает доступы к partial.</p><p><a href="#line-12">Строка 12</a>: Решить, кто считает среднее. old — сколько отметок было до своей. При old == 0 блок уже записал свою сумму и на этом заканчивает. При old == 1 другой блок тоже записал сумму и отметился, поэтому этот блок собирает итог.</p><p><a href="#line-17">Строка 17</a>: Упорядочить чтение после сигнала. memory_order_acquire ставим после того, как fetch_add прочитал единицу другого блока. Она связывает этот fence с release другого блока: чужая запись partial предшествует чтению после acquire.</p><p><a href="#line-18">Строка 18</a>: Прочитать суммы и записать итог. Сложи на схеме 128 и 256, раздели на 8 и найди, куда записывается 48.</p><p><a href="#line-34">Строка 34</a>: Сверь запуск: два блока по одному потоку, каждому своя плитка 2×2.</p><p><a href="#line-30">Строка 30</a>: Найди начальный ноль счётчика: без него два прибавления не дали бы ожидаемые старые значения 0 и 1.</p><p><a href="#line-36">Строка 36</a>: Отличай ожидание на CPU от порядка между блоками: здесь ждём всё ядро перед копированием результата.</p></aside>
+<figure class="code-frame" id="cuda-code"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить вправо внутри кода.</span><span class="hint-how" hidden>Нажми на номер строки с подсказкой или наведи на него курсор. ↑/↓ — переход между подсказками. Чтобы закрыть подсказку, нажми Esc или коснись страницы рядом.</span></figcaption>
+<pre><code><span class="source-line" id="line-1" data-what="Подключаем общие помощники курса." data-how="В support.cuh определены DeviceBuffer для памяти и копий, check для ошибок CUDA и report для итога проверки." data-why="Способ передачи готовности между блоками остаётся виден в самом ядре."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &quot;support.cuh&quot;</span></span>
+<span class="source-line" id="line-2" data-what="Подключаем заголовок с атомиками CUDA C++." data-how="Он даёт cuda::atomic_ref, cuda::atomic_thread_fence, порядки памяти и области действия." data-why="Нам нужны и атомарное обновление счётчика, и явный порядок доступа к обычным суммам."><span class="line-no" aria-hidden="true">2</span><span class="src">#include &lt;cuda/atomic&gt;</span></span>
+<span class="source-line" id="line-3"><span class="line-no" aria-hidden="true">3</span><span class="src"></span></span>
+<span class="source-line" id="line-4" data-what="Объявляем ядро для расчёта среднего." data-how="__global__ позволяет запустить функцию как ядро GPU. Передаём адреса на GPU: восемь int только на чтение, две суммы int, счётчик unsigned и результат float." data-why="Оба блока получат одни и те же адреса. Ячейку для своей суммы каждый выбирает по номеру блока."><span class="line-no" aria-hidden="true">4</span><span class="src">__global__ void tensor_mean(const int* input, int* partial, unsigned* done, float* mean) {</span></span>
+<span class="source-line" id="line-5"><span class="line-no" aria-hidden="true">5</span><span class="src">    int sum = 0;</span></span>
+<span class="source-line" id="line-6" data-what="Складываем четыре элемента своей плитки." data-how="4 * blockIdx.x — начало плитки, i — смещение внутри неё. Блок 0 читает input[0]–input[3], блок 1 — input[4]–input[7]." data-why="В блоке один поток, поэтому плитку суммируем без обмена между потоками."><span class="line-no" aria-hidden="true">6</span><span class="src">    for (int i = 0; i &lt; 4; ++i) sum += input[4 * blockIdx.x + i];</span></span>
+<span class="source-line key" id="line-7" data-what="Сохраняем частичную сумму обычной записью." data-how="blockIdx.x выбирает partial[0] или partial[1]; разные блоки пишут разные ячейки." data-why="Между двумя записями конфликта нет. Синхронизация нужна дальше, когда один блок прочитает сумму другого."><span class="line-no" aria-hidden="true">7</span><span class="src">    partial[blockIdx.x] = sum;</span></span>
+<span class="source-line" id="line-8"><span class="line-no" aria-hidden="true">8</span><span class="src"></span></span>
+<span class="source-line key" id="line-9" data-what="Ставим release fence после записи суммы." data-how="memory_order_release задаёт порядок на стороне записи; после fence увеличиваем done. thread_scope_device охватывает потоки обоих блоков в этом запуске." data-why="Если наш поток обновит done первым, этот fence позволит связать его запись суммы с будущим чтением в другом блоке."><span class="line-no" aria-hidden="true">9</span><span class="src">    cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_device);</span></span>
+<span class="source-line" id="line-10" data-what="Привязываем атомарную ссылку к общему счётчику." data-how="Оба atomic_ref ссылаются на уже выделенный unsigned по адресу done. Новый счётчик не создаём." data-why="Через эту ссылку обновляем одну ячейку атомарно. Области блока не хватило бы, чтобы охватить второй блок."><span class="line-no" aria-hidden="true">10</span><span class="src">    cuda::atomic_ref&lt;unsigned, cuda::thread_scope_device&gt; counter(*done);</span></span>
+<span class="source-line key" id="line-11" data-what="Атомарно прибавляем единицу к счётчику и получаем прежнее значение." data-how="fetch_add читает и изменяет значение одной операцией (RMW): первый вызов меняет 0 на 1 и возвращает 0; второй меняет 1 на 2 и возвращает 1." data-why="Второй вызов читает запись первого — через неё связываются два fence. Сам relaxed-порядок не упорядочивает доступ к partial."><span class="line-no" aria-hidden="true">11</span><span class="src">    const unsigned old = counter.fetch_add(1, cuda::memory_order_relaxed);</span></span>
+<span class="source-line key" id="line-12" data-what="Выбираем единственного участника, который посчитает среднее." data-how="old == 0: до нашего прибавления никто не отметился. old == 1: чужая отметка уже есть, а свою сумму мы записали перед прибавлением. Только один поток получает 1, независимо от номера блока." data-why="Условие выбирает читателя, но не упорядочивает чтение чужой суммы. Для этого ниже нужен acquire fence."><span class="line-no" aria-hidden="true">12</span><span class="src">    if (old == 1) {</span></span>
+<span class="source-line" id="line-13" data-what="Отличаем порядок атомарных операций от номера блока." data-how="Вторым может оказаться блок 0 или блок 1; оба выполняют один и тот же код." data-why="Условие blockIdx.x == 1 не гарантировало бы готовность другой суммы."><span class="line-no" aria-hidden="true">13</span><span class="src comment">        // Второй в порядке RMW, не по номеру блока: он прочитал именно 1,</span></span>
+<span class="source-line" id="line-14" data-what="Уточняем, какую запись прочитал второй fetch_add." data-how="Счётчик начинается с 0; только первый fetch_add записывает 1, которую вернул второй." data-why="В этом примере для связи fence важно именно чтение записи первого, а не просто то, что оба потока обновили счётчик."><span class="line-no" aria-hidden="true">14</span><span class="src comment">        // записанную первым RMW. Release fence первого синхронизируется</span></span>
+<span class="source-line" id="line-15" data-what="Фиксируем порядок между обычными доступами к partial." data-how="Release fence первого синхронизируется с acquire fence второго через две атомарные операции на одной ячейке done." data-why="Так запись чужой суммы предшествует её чтению по модели памяти (happens-before), а не по удачному расписанию блоков."><span class="line-no" aria-hidden="true">15</span><span class="src comment">        // с acquire fence второго: запись partial happens-before чтения.</span></span>
+<span class="source-line" id="line-16" data-what="Уточняем область обеих атомарных операций и обоих fence." data-how="У всех четырёх операций device scope. Оба потока работают на одном GPU и в одном домене синхронизации памяти." data-why="Область каждой операции охватывает и другой поток. Области одного блока для этой связи недостаточно."><span class="line-no" aria-hidden="true">16</span><span class="src comment">        // Оба fence и оба RMW имеют device scope.</span></span>
+<span class="source-line key" id="line-17" data-what="Выполняем acquire fence перед чтением partial." data-how="Только поток с old == 1 вызывает fence с memory_order_acquire и thread_scope_device, после того как его fetch_add прочитал запись первого потока." data-why="По правилу fence–fence release первого потока синхронизируется с этим acquire. Поэтому следующая строка может читать чужую неатомарную сумму."><span class="line-no" aria-hidden="true">17</span><span class="src">        cuda::atomic_thread_fence(cuda::memory_order_acquire, cuda::thread_scope_device);</span></span>
+<span class="source-line key" id="line-18" data-what="Складываем обе частичные суммы и записываем среднее." data-how="Читаем partial[0] и partial[1]: 128 + 256 = 384. Делим на 8.0f и записываем 48 в *mean." data-why="Чужая запись предшествует чтению благодаря связи через счётчик и fence, а свою сумму этот поток записал сам раньше."><span class="line-no" aria-hidden="true">18</span><span class="src">        *mean = (partial[0] + partial[1]) / 8.0f;</span></span>
+<span class="source-line" id="line-19"><span class="line-no" aria-hidden="true">19</span><span class="src">    }</span></span>
+<span class="source-line" id="line-20"><span class="line-no" aria-hidden="true">20</span><span class="src">}</span></span>
+<span class="source-line" id="line-21"><span class="line-no" aria-hidden="true">21</span><span class="src"></span></span>
+<span class="source-line" id="line-22"><span class="line-no" aria-hidden="true">22</span><span class="src">int main() {</span></span>
+<span class="source-line" id="line-23" data-what="Задаём форму тензора и разбиение на плитки." data-how="2×2×2 — две плитки 2×2. В плоском массиве на плитку приходится четыре соседних элемента." data-why="Ядру достаточно номера плитки и смещения от её начала: координаты внутри плитки здесь не нужны."><span class="line-no" aria-hidden="true">23</span><span class="src comment">    // Тензор 2×2×2: одна плитка 2×2 на блок, один поток на плитку.</span></span>
+<span class="source-line" id="line-24" data-what="Задаём те же восемь чисел, что в соседнем примере tensor-mean." data-how="Первая четвёрка даёт 128, вторая — 256; суммарно 384." data-why="Данные и ответ 48 не меняются: сравниваем способ синхронизации, а не арифметику."><span class="line-no" aria-hidden="true">24</span><span class="src">    const int tensor[] = {20, 28, 36, 44, 52, 60, 68, 76};</span></span>
+<span class="source-line" id="line-25" data-what="Выделяем вход и место для частичных сумм на GPU." data-how="DeviceBuffer&lt;int&gt; выделяет через cudaMalloc восемь int для input и два для partial. В .data хранится адрес массива на GPU." data-why="Оба блока читают один вход, но каждый записывает свою сумму в отдельную ячейку."><span class="line-no" aria-hidden="true">25</span><span class="src">    DeviceBuffer&lt;int&gt; input(8), partial(2);</span></span>
+<span class="source-line" id="line-26" data-what="Выделяем одну ячейку под общий счётчик." data-how="DeviceBuffer&lt;unsigned&gt;(1) резервирует место для одного unsigned на GPU, пока без начального значения." data-why="Оба потока должны обновлять один адрес, иначе второй fetch_add не прочитает запись первого."><span class="line-no" aria-hidden="true">26</span><span class="src">    DeviceBuffer&lt;unsigned&gt; done(1);</span></span>
+<span class="source-line" id="line-27" data-what="Выделяем место для среднего на GPU." data-how="DeviceBuffer&lt;float&gt;(1) даёт одну ячейку. В ядро передадим её адрес mean.data." data-why="Результат один на весь тензор, а не на каждый блок."><span class="line-no" aria-hidden="true">27</span><span class="src">    DeviceBuffer&lt;float&gt; mean(1);</span></span>
+<span class="source-line" id="line-28" data-what="Копируем исходные числа на GPU." data-how="input.upload(tensor) через cudaMemcpy переносит все восемь int с CPU на GPU." data-why="Ядро получит обе плитки, а исходный tensor на CPU используем для независимой проверки."><span class="line-no" aria-hidden="true">28</span><span class="src">    input.upload(tensor);</span></span>
+<span class="source-line" id="line-29" data-what="Обнуляем обе ячейки partial перед запуском." data-how="cudaMemset заполняет нулевым байтом 2 * sizeof(int) байтов, начиная с partial.data." data-why="Для расчёта это обнуление не требуется: каждый блок всё равно перезаписывает свою ячейку до увеличения счётчика."><span class="line-no" aria-hidden="true">29</span><span class="src">    check(cudaMemset(partial.data, 0, 2 * sizeof(int)));</span></span>
+<span class="source-line key" id="line-30" data-what="Устанавливаем начальное значение счётчика 0." data-how="cudaMemset заполняет нулями sizeof(unsigned) байтов по адресу done.data. Обнуление идёт в очереди по умолчанию перед запуском ядра." data-why="Тогда два fetch_add вернут 0 и 1. Без начального нуля условие old == 1 не выбрало бы второго гарантированно."><span class="line-no" aria-hidden="true">30</span><span class="src">    check(cudaMemset(done.data, 0, sizeof(unsigned)));</span></span>
+<span class="source-line" id="line-31" data-what="Задаём отрицательное контрольное значение среднего." data-how="unset равен -1.0f, в отличие от правильного результата 48." data-why="Если итог никто не запишет, CPU заметит несовпадение."><span class="line-no" aria-hidden="true">31</span><span class="src">    const float unset = -1.0f;</span></span>
+<span class="source-line" id="line-32" data-what="Копируем контрольное значение в mean на GPU." data-how="mean.upload берёт адрес unset на CPU и копирует один float." data-why="Без записи ядра на GPU останется −1: проверим, что ядро действительно изменило ячейку."><span class="line-no" aria-hidden="true">32</span><span class="src">    mean.upload(&amp;unset);</span></span>
+<span class="source-line" id="line-33"><span class="line-no" aria-hidden="true">33</span><span class="src"></span></span>
+<span class="source-line key" id="line-34" data-what="Ставим в очередь запуск ядра." data-how="В &lt;&lt;&lt;2, 1&gt;&gt;&gt; задаём два блока по одному потоку; через .data передаём четыре адреса на GPU." data-why="Получаем два участника протокола: каждый складывает свою плитку и ровно один раз увеличивает done."><span class="line-no" aria-hidden="true">34</span><span class="src">    tensor_mean&lt;&lt;&lt;2, 1&gt;&gt;&gt;(input.data, partial.data, done.data, mean.data);</span></span>
+<span class="source-line" id="line-35" data-what="Проверяем статус сразу после запуска ядра." data-how="cudaGetLastError возвращает и сбрасывает последнюю ошибку CUDA Runtime для вызывающего потока CPU. Передаём статус в check." data-why="Заметим, например, ошибочную конфигурацию запуска, не дожидаясь исполнения ядра."><span class="line-no" aria-hidden="true">35</span><span class="src">    check(cudaGetLastError());</span></span>
+<span class="source-line key" id="line-36" data-what="Ждём завершения ядра на CPU." data-how="cudaDeviceSynchronize ждёт ранее поставленную в очередь работу на текущем GPU, в том числе это ядро. Если вызов вернёт ошибку выполнения, её обработает check." data-why="Только затем копируем результаты на CPU. Такое ожидание не создаёт недостающий порядок между блоками внутри ядра."><span class="line-no" aria-hidden="true">36</span><span class="src">    check(cudaDeviceSynchronize());</span></span>
+<span class="source-line" id="line-37"><span class="line-no" aria-hidden="true">37</span><span class="src"></span></span>
+<span class="source-line" id="line-38"><span class="line-no" aria-hidden="true">38</span><span class="src">    int sums[2];</span></span>
+<span class="source-line" id="line-39"><span class="line-no" aria-hidden="true">39</span><span class="src">    unsigned completed = 0;</span></span>
+<span class="source-line" id="line-40"><span class="line-no" aria-hidden="true">40</span><span class="src">    float average = unset;</span></span>
+<span class="source-line" id="line-41" data-what="Скачиваем обе частичные суммы." data-how="partial.download(sums) вызывает cudaMemcpy в направлении GPU → CPU на весь размер partial: два int." data-why="Ожидаем 128 и 256. Проверяем суммы по отдельности, а не только среднее."><span class="line-no" aria-hidden="true">41</span><span class="src">    partial.download(sums);</span></span>
+<span class="source-line" id="line-42" data-what="Скачиваем конечное значение счётчика." data-how="done.download(&amp;completed) копирует один unsigned: GPU → CPU, в переменную completed." data-why="Ожидаем 2; к этому моменту оба блока закончили работу и счётчик больше не меняется."><span class="line-no" aria-hidden="true">42</span><span class="src">    done.download(&amp;completed);</span></span>
+<span class="source-line" id="line-43" data-what="Скачиваем значение из буфера для среднего." data-how="mean.download(&amp;average) копирует один float с GPU в average на CPU." data-why="Сверяем содержимое буфера: если ядро ничего не записало, сюда придёт контрольное −1."><span class="line-no" aria-hidden="true">43</span><span class="src">    mean.download(&amp;average);</span></span>
+<span class="source-line" id="line-44"><span class="line-no" aria-hidden="true">44</span><span class="src"></span></span>
+<span class="source-line" id="line-45"><span class="line-no" aria-hidden="true">45</span><span class="src comment">    // CPU независимо проверяет обе частичные суммы, счётчик и среднее.</span></span>
+<span class="source-line" id="line-46" data-what="Готовим независимый расчёт на CPU." data-how="Обнуляем оба элемента expected для сумм плиток и total для суммы всего тензора." data-why="Считаем с нуля по исходному входу, не опираясь на результаты GPU."><span class="line-no" aria-hidden="true">46</span><span class="src">    int expected[2] = {}, total = 0;</span></span>
+<span class="source-line" id="line-47" data-what="Обходим исходные числа на CPU." data-how="Индекс i идёт от 0 до 7, по одному элементу за итерацию." data-why="За один проход считаем и суммы плиток, и общий итог."><span class="line-no" aria-hidden="true">47</span><span class="src">    for (int i = 0; i &lt; 8; ++i) {</span></span>
+<span class="source-line" id="line-48" data-what="Накапливаем эталонную сумму каждой плитки." data-how="Целочисленное деление i / 4 выбирает expected[0] для первой четвёрки и expected[1] для второй." data-why="Проверяем и 128, и 256 по отдельности: ошибки с разными знаками могли бы скрыться в общем среднем."><span class="line-no" aria-hidden="true">48</span><span class="src">        expected[i / 4] += tensor[i];</span></span>
+<span class="source-line" id="line-49" data-what="Накапливаем сумму всего тензора." data-how="Прибавляем tensor[i] к одному total независимо от номера плитки." data-why="Среднее CPU вычислим напрямую из исходных чисел, а не из скачанного partial."><span class="line-no" aria-hidden="true">49</span><span class="src">        total += tensor[i];</span></span>
+<span class="source-line" id="line-50"><span class="line-no" aria-hidden="true">50</span><span class="src">    }</span></span>
+<span class="source-line" id="line-51" data-what="Вычисляем эталонное среднее на CPU." data-how="Делим total = 384 на 8.0f и получаем 48, точно представимое во float." data-why="Для этих данных можно сравнить средние точно, без допуска."><span class="line-no" aria-hidden="true">51</span><span class="src">    const float cpu_mean = total / 8.0f;</span></span>
+<span class="source-line" id="line-52" data-what="Проверяем обе частичные суммы GPU." data-how="Сравниваем sums[0] с expected[0] и sums[1] с expected[1]; условие продолжается на следующей строке." data-why="Одного совпадения среднего недостаточно для проверки обеих сумм."><span class="line-no" aria-hidden="true">52</span><span class="src">    const bool ok = sums[0] == expected[0] &amp;&amp; sums[1] == expected[1] &amp;&amp;</span></span>
+<span class="source-line" id="line-53" data-what="Сверяем также счётчик и среднее." data-how="Требуем completed == 2 и average == cpu_mean; проверки соединены с предыдущими через &amp;&amp;." data-why="Верное среднее само по себе не подтверждает, что счётчик дошёл до 2."><span class="line-no" aria-hidden="true">53</span><span class="src">                    completed == 2 &amp;&amp; average == cpu_mean;</span></span>
+<span class="source-line" id="line-54" data-what="Начинаем вызов, который печатает результаты GPU." data-how="На следующей строке передаём скачанные sums, completed и average." data-why="Печатаем числа и при FAIL, чтобы было видно, что разошлось с эталоном."><span class="line-no" aria-hidden="true">54</span><span class="src">    std::printf(&quot;partial = [%d, %d], done = %u, mean = %g\n&quot;,</span></span>
+<span class="source-line" id="line-55"><span class="line-no" aria-hidden="true">55</span><span class="src">                sums[0], sums[1], completed, average);</span></span>
+<span class="source-line" id="line-56" data-what="Начинаем печатать эталон CPU." data-how="На следующей строке передаём посчитанные expected и cpu_mean. Значение счётчика 2 задано в формате: по одному обновлению на блок." data-why="Можно сопоставить каждое значение с результатом GPU в строке выше."><span class="line-no" aria-hidden="true">56</span><span class="src">    std::printf(&quot;CPU: partial = [%d, %d], done = 2, mean = %g\n&quot;,</span></span>
+<span class="source-line" id="line-57"><span class="line-no" aria-hidden="true">57</span><span class="src">                expected[0], expected[1], cpu_mean);</span></span>
+<span class="source-line" id="line-58" data-what="Возвращаем результат проверки из main." data-how="report(ok) печатает PASS и возвращает EXIT_SUCCESS при true; иначе печатает FAIL и возвращает EXIT_FAILURE." data-why="Итог можно прочитать в выводе или проверить по коду завершения программы."><span class="line-no" aria-hidden="true">58</span><span class="src">    return report(ok);</span></span>
+<span class="source-line" id="line-59"><span class="line-no" aria-hidden="true">59</span><span class="src">}</span></span></code></pre></figure></div></section>
+<section class="run" id="run" aria-labelledby="run-title"><h2 id="run-title">Запусти и сверь обе суммы и среднее</h2>
+<p>Распакуй ZIP и выполни команды в его папке. Для другого GPU подставь свою архитектуру вместо <code>sm_75</code>.</p>
+<pre class="l04-command"><code><span>nvcc</span> <span>-std=c++17</span> <span>-O3</span> <span>-arch=sm_75</span> <span>example.cu</span> <span>-o</span> <span>example</span>
+<span>./example</span></code></pre><p>Вывод программы:</p><pre class="l04-stdout"><code>partial = [128, 256], done = 2, mean = 48
+CPU: partial = [128, 256], done = 2, mean = 48
+PASS</code></pre>
+<p class="l04-result">Сверь GPU и CPU: partial = [128, 256], done = 2, mean = 48 и PASS. CPU независимо складывает входные элементы и проверяет обе частичные суммы, счётчик и среднее; программа возвращает ошибку при несовпадении. Порядок блоков не задан: итог пишет участник с old == 1. Здесь tensor.avg() — название задачи, а не вызов библиотеки: среднее вычисляет наше CUDA-ядро.</p></section>
+<section class="l04-references" aria-labelledby="read-more"><h2 id="read-more">Где почитать подробнее</h2><ul><li><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/memory_model.html#data-races" target="_blank" rel="noopener">CUDA C++ Memory Model · Data Races: правило fence–fence и области всех операций</a></li><li><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic/atomic_thread_fence.html" target="_blank" rel="noopener">cuda::atomic_thread_fence · порядок памяти и thread scope</a></li><li><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic/atomic_thread_fence.html#cuda-atomic-atomic-thread-fence" target="_blank" rel="noopener">NVIDIA: cuda::atomic_thread_fence — release и acquire</a></li><li><a href="https://nvidia.github.io/cccl/unstable/libcudacxx/extended_api/synchronization_primitives/atomic_ref.html#cuda-atomic-ref" target="_blank" rel="noopener">NVIDIA: cuda::atomic_ref</a></li><li><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html#c-std-atomic-like-atomics" target="_blank" rel="noopener">NVIDIA: fetch_add у cuda::atomic_ref</a></li></ul></section>
+</article>
+<nav class="lesson-nav l04-related" aria-label="Навигация лекции"><a href="../index.html">← Все примеры лекции 04</a><a href="../tensor-mean/index.html" target="_blank" rel="noopener">Посмотри второй способ →</a></nav>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+<script src="../lesson04.js"></script>
+</main>
+</body>
+</html>
