@@ -44,10 +44,10 @@ __global__ void MatmulKernel<MatmulMode::kBased>(const float *a, const float *b,
   }
 }
 
-template <bool Padded>
+template <unsigned int TileSize, bool Padded>
 __global__ void MatmulTiledKernel(const float *a, const float *b, float *c,
                                   std::size_t m, std::size_t k, std::size_t n) {
-  const std::size_t tile_size = blockDim.x;
+  const std::size_t tile_size = TileSize == 0 ? blockDim.x : TileSize;
   const std::size_t stride = tile_size + Padded;
 
   extern __shared__ float shared[];
@@ -73,12 +73,13 @@ __global__ void MatmulTiledKernel(const float *a, const float *b, float *c,
 
     tile_a[local_idx] = (row < m && a_col < k) ? a[row * k + a_col] : 0.0f;
 
-    tile_b[local_idx] = (b_row < k && col < n) ? b[b_row * n + col] : 0.0f;
+    tile_b[tx * stride + ty] =
+        (b_row < k && col < n) ? b[b_row * n + col] : 0.0f;
 
     __syncthreads();
 
     for (std::size_t i = 0; i < tile_size; ++i) {
-      sum += tile_a[ty * stride + i] * tile_b[i * stride + tx];
+      sum += tile_a[ty * stride + i] * tile_b[tx * stride + i];
     }
 
     __syncthreads();
@@ -86,6 +87,33 @@ __global__ void MatmulTiledKernel(const float *a, const float *b, float *c,
 
   if (row < m && col < n) {
     c[row * n + col] = sum;
+  }
+}
+
+template <bool Padded>
+void LaunchTiled(const float *a, const float *b, float *c,
+                 const MatrixShape &shape, const LaunchConfig &config) {
+  switch (config.block.x) {
+    case 8:
+      MatmulTiledKernel<8, Padded>
+          <<<config.grid, config.block, config.shared_mem>>>(a, b, c, shape.m,
+                                                             shape.k, shape.n);
+      break;
+    case 16:
+      MatmulTiledKernel<16, Padded>
+          <<<config.grid, config.block, config.shared_mem>>>(a, b, c, shape.m,
+                                                             shape.k, shape.n);
+      break;
+    case 32:
+      MatmulTiledKernel<32, Padded>
+          <<<config.grid, config.block, config.shared_mem>>>(a, b, c, shape.m,
+                                                             shape.k, shape.n);
+      break;
+    default:
+      MatmulTiledKernel<0, Padded>
+          <<<config.grid, config.block, config.shared_mem>>>(a, b, c, shape.m,
+                                                             shape.k, shape.n);
+      break;
   }
 }
 
@@ -207,13 +235,10 @@ cudaError_t RunMatmul(MatmulMode mode, const float *a, const float *b, float *c,
                                                              shape.k, shape.n);
       break;
     case MatmulMode::kTiling:
-      MatmulTiledKernel<false>
-          <<<config.grid, config.block, config.shared_mem>>>(a, b, c, shape.m,
-                                                             shape.k, shape.n);
+      LaunchTiled<false>(a, b, c, shape, config);
       break;
     case MatmulMode::kTilingPadded:
-      MatmulTiledKernel<true><<<config.grid, config.block, config.shared_mem>>>(
-          a, b, c, shape.m, shape.k, shape.n);
+      LaunchTiled<true>(a, b, c, shape, config);
       break;
     case MatmulMode::kRegisterBased:
       MatmulKernel<MatmulMode::kRegisterBased>
