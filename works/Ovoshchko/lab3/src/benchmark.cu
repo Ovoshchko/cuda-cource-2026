@@ -19,15 +19,16 @@
 #include "cuda_check.h"
 #include "image.h"
 #include "sobel.h"
+#include "sobel_mode.h"
 
 namespace {
 
-constexpr int kWarmups = 5;
-constexpr int kSamples = 11;
-constexpr int kBatchSize = 20;
-constexpr int kInteriorTolerance = 5;
-constexpr std::uint8_t kUnwrittenPixel = 123;
-constexpr unsigned int kSeed = 42;
+constexpr int warmups = 5;
+constexpr int sample_count = 11;
+constexpr int batch_size = 20;
+constexpr int default_interior_tolerance = 5;
+constexpr std::uint8_t unwritten_pixel = 123;
+constexpr unsigned int seed = 42;
 constexpr int sobel_x[3][3] = {{-1, 0, 1}, {-2, 0, 2}, {-1, 0, 1}};
 constexpr int sobel_y[3][3] = {{-1, -2, -1}, {0, 0, 0}, {1, 2, 1}};
 
@@ -127,7 +128,7 @@ std::vector<std::string> FindDataPngs() {
 }
 
 Pixels MakeInput(ImageShape shape) {
-  std::mt19937 random(kSeed);
+  std::mt19937 random(seed);
   Pixels input(shape.PixelCount());
   for (auto &pixel : input) {
     pixel = static_cast<std::uint8_t>(random() & 0xff);
@@ -184,7 +185,7 @@ bool ComparePixels(ImageShape shape, const Pixels &expected,
 bool Check(const DeviceImage &device, SobelMode mode, dim3 block,
            ImageShape shape, const Pixels &expected, Pixels &actual,
            int interior_tolerance) {
-  device.ClearOutput(kUnwrittenPixel);
+  device.ClearOutput(unwritten_pixel);
   device.Launch(mode, block);
   device.Download(actual.data());
   return ComparePixels(shape, expected, actual, interior_tolerance);
@@ -211,11 +212,11 @@ bool CheckPngOutput(const char *input_path, const char *output_path) {
         "Expected an 8-bit grayscale output matching the input dimensions");
   }
   std::cout << "PNG " << input.shape.width << 'x' << input.shape.height
-            << " | tolerance 0 on the border, " << kInteriorTolerance
+            << " | tolerance 0 on the border, " << default_interior_tolerance
             << " in the interior\n";
   return ComparePixels(input.shape,
                        ReferenceSobel(input.shape, ReferenceGrayscale(input)),
-                       output.pixels, kInteriorTolerance);
+                       output.pixels, default_interior_tolerance);
 }
 
 Event CreateEvent() {
@@ -227,20 +228,20 @@ Event CreateEvent() {
 float Measure(const DeviceImage &device, SobelMode mode, dim3 block) {
   const auto start = CreateEvent();
   const auto stop = CreateEvent();
-  for (int i = 0; i < kWarmups; ++i) {
+  for (int i = 0; i < warmups; ++i) {
     device.Launch(mode, block);
   }
 
-  std::array<float, kSamples> samples{};
+  std::array<float, sample_count> samples{};
   for (auto &sample : samples) {
     CUDA_CHECK(cudaEventRecord(start.get()));
-    for (int i = 0; i < kBatchSize; ++i) {
+    for (int i = 0; i < batch_size; ++i) {
       device.Launch(mode, block);
     }
     CUDA_CHECK(cudaEventRecord(stop.get()));
     CUDA_CHECK(cudaEventSynchronize(stop.get()));
     CUDA_CHECK(cudaEventElapsedTime(&sample, start.get(), stop.get()));
-    sample /= kBatchSize;
+    sample /= batch_size;
   }
   std::sort(samples.begin(), samples.end());
   return samples[samples.size() / 2];
@@ -248,7 +249,8 @@ float Measure(const DeviceImage &device, SobelMode mode, dim3 block) {
 
 bool RunCase(ImageShape shape, const Pixels &input, const Options &options,
              std::string_view label, Pixels expected = {}) {
-  const int interior_tolerance = expected.empty() ? kInteriorTolerance : 0;
+  const int interior_tolerance =
+      expected.empty() ? default_interior_tolerance : 0;
   if (options.check && expected.empty()) {
     expected = ReferenceSobel(shape, input);
   }
@@ -286,7 +288,7 @@ bool RunBenchmark(const Options &options) {
   cudaDeviceProp device{};
   CUDA_CHECK(cudaGetDevice(&device_id));
   CUDA_CHECK(cudaGetDeviceProperties(&device, device_id));
-  std::cout << device.name << " | seed " << kSeed << '\n';
+  std::cout << device.name << " | seed " << seed << '\n';
 
   bool passed = true;
   if (options.check) {
@@ -304,8 +306,8 @@ bool RunBenchmark(const Options &options) {
     passed &=
         RunCase({5, 1}, MakeInput({5, 1}), options, "Single row", Pixels(5, 0));
   } else {
-    std::cout << kWarmups << " warm-ups | median of " << kSamples
-              << " CUDA-event samples | " << kBatchSize
+    std::cout << warmups << " warm-ups | median of " << sample_count
+              << " CUDA-event samples | " << batch_size
               << " launches per sample\n"
               << std::fixed << std::setprecision(5);
   }

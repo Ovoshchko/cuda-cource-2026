@@ -7,6 +7,7 @@
 
 #include "image.h"
 #include "sobel.h"
+#include "sobel_mode.h"
 
 namespace {
 

@@ -4,24 +4,9 @@
 
 #include <cstdint>
 #include <memory>
-#include <string_view>
 
 #include "image_shape.h"
-
-enum class SobelMode { kGlobal, kShared, kPackedShuffle };
-
-struct SobelVariant {
-  SobelMode mode;
-  std::string_view name;
-};
-
-inline constexpr SobelVariant sobel_variants[] = {
-    {SobelMode::kGlobal, "global"},
-    {SobelMode::kShared, "shared"},
-    {SobelMode::kPackedShuffle, "packed-shuffle"},
-};
-
-SobelMode ParseSobelMode(std::string_view name);
+#include "sobel_mode.h"
 
 class DeviceImage {
  public:

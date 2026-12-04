@@ -1,5 +1,4 @@
 #include <stdexcept>
-#include <string>
 
 #include "cuda_check.h"
 #include "kernels.h"
@@ -15,15 +14,6 @@ std::unique_ptr<std::uint8_t, decltype(&cudaFree)> AllocateDevice(
 }
 
 }  // namespace
-
-SobelMode ParseSobelMode(std::string_view name) {
-  for (const auto &variant : sobel_variants) {
-    if (name == variant.name) {
-      return variant.mode;
-    }
-  }
-  throw std::invalid_argument("Unknown mode: " + std::string(name));
-}
 
 DeviceImage::DeviceImage(ImageShape shape)
     : shape_(shape),

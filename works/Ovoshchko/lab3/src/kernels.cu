@@ -5,12 +5,12 @@
 
 namespace {
 
-constexpr unsigned int kGrayscaleBlockSize = 256;
-constexpr unsigned int kWarpSize = 32;
-constexpr unsigned int kPackedRowsPerThread = 2;
-constexpr unsigned int kOverlapRowsPerThread = 4;
-constexpr unsigned int kWarpOutputColumns = kWarpSize - 2;
-constexpr unsigned int kSharedPixelsPerThread = 4;
+constexpr unsigned int grayscale_block_size = 256;
+constexpr unsigned int warp_size = 32;
+constexpr unsigned int packed_rows_per_thread = 2;
+constexpr unsigned int overlap_rows_per_thread = 4;
+constexpr unsigned int warp_output_columns = warp_size - 2;
+constexpr unsigned int shared_pixels_per_thread = 4;
 
 __device__ __forceinline__ std::uint32_t LoadPackedColumn(
     const std::uint8_t *input, std::size_t index, unsigned int w,
@@ -91,11 +91,11 @@ __global__ void SobelGlobalKernel(const std::uint8_t *__restrict__ input,
   const std::uint8_t f = input[index + 1];
 
   const std::uint8_t g = input[index + w - 1];
-  const std::uint8_t h_ = input[index + w];
+  const std::uint8_t bottom_center = input[index + w];
   const std::uint8_t i = input[index + w + 1];
 
   const int gx = c + 2 * f + i - a - 2 * d - g;
-  const int gy = g + 2 * h_ + i - a - 2 * b - c;
+  const int gy = g + 2 * bottom_center + i - a - 2 * b - c;
 
   const float magnitude = sqrtf(static_cast<float>(gx * gx + gy * gy));
 
@@ -110,13 +110,13 @@ __device__ __forceinline__ std::uint32_t LoadSobelTileWord(
   }
 
   const auto index = static_cast<std::size_t>(y) * w + x;
-  if (w - x >= kSharedPixelsPerThread && index % sizeof(std::uint32_t) == 0) {
+  if (w - x >= shared_pixels_per_thread && index % sizeof(std::uint32_t) == 0) {
     return *reinterpret_cast<const std::uint32_t *>(input + index);
   }
 
   std::uint32_t word = 0;
 #pragma unroll
-  for (unsigned int i = 0; i < kSharedPixelsPerThread; ++i) {
+  for (unsigned int i = 0; i < shared_pixels_per_thread; ++i) {
     if (x + i < w) {
       word |= static_cast<std::uint32_t>(input[index + i]) << (8 * i);
     }
@@ -128,14 +128,14 @@ __device__ __forceinline__ void StoreSobelTileWord(std::uint8_t *output,
                                                    std::size_t index,
                                                    unsigned int remaining,
                                                    std::uint32_t word) {
-  if (remaining >= kSharedPixelsPerThread &&
+  if (remaining >= shared_pixels_per_thread &&
       index % sizeof(std::uint32_t) == 0) {
     *reinterpret_cast<std::uint32_t *>(output + index) = word;
     return;
   }
 
 #pragma unroll
-  for (unsigned int i = 0; i < kSharedPixelsPerThread; ++i) {
+  for (unsigned int i = 0; i < shared_pixels_per_thread; ++i) {
     if (i < remaining) {
       output[index + i] = static_cast<std::uint8_t>(word >> (8 * i));
     }
@@ -162,7 +162,7 @@ __device__ __forceinline__ void LoadSobelTileHalo(
     const int lx = tid % BX;
     const int ly = tid < BX ? 0 : BY + 1;
     tile[ly][lx + 1] =
-        LoadSobelTileWord(input, w, h, origin_x + lx * kSharedPixelsPerThread,
+        LoadSobelTileWord(input, w, h, origin_x + lx * shared_pixels_per_thread,
                           origin_y + ly - 1U);
   } else if (tid < halo_words) {
     // The side columns include the corners and contribute one byte each.
@@ -170,7 +170,7 @@ __device__ __forceinline__ void LoadSobelTileHalo(
     const bool left = side % 2 == 0;
     const int ly = side / 2;
     const auto x =
-        left ? origin_x - 1U : origin_x + BX * kSharedPixelsPerThread;
+        left ? origin_x - 1U : origin_x + BX * shared_pixels_per_thread;
     const auto y = origin_y + ly - 1U;
     const auto pixel =
         x < w && y < h ? input[static_cast<std::size_t>(y) * w + x] : 0;
@@ -190,10 +190,10 @@ __global__ void SobelSharedKernel(const std::uint8_t *input,
   const int tx = threadIdx.x;
   const int ty = threadIdx.y;
 
-  constexpr unsigned int tile_width = BX * kSharedPixelsPerThread;
+  constexpr unsigned int tile_width = BX * shared_pixels_per_thread;
   const unsigned int origin_x = blockIdx.x * tile_width;
   const unsigned int origin_y = blockIdx.y * BY;
-  const unsigned int x = origin_x + tx * kSharedPixelsPerThread;
+  const unsigned int x = origin_x + tx * shared_pixels_per_thread;
   const unsigned int y = origin_y + ty;
 
   tile[ty + 1][tx + 1] = LoadSobelTileWord(input, w, h, x, y);
@@ -212,7 +212,7 @@ __global__ void SobelSharedKernel(const std::uint8_t *input,
     const auto middle = LoadSobelTileWindow(&tile[ty + 1][tx]);
     const auto bottom = LoadSobelTileWindow(&tile[ty + 2][tx]);
 #pragma unroll
-    for (unsigned int i = 0; i < kSharedPixelsPerThread; ++i) {
+    for (unsigned int i = 0; i < shared_pixels_per_thread; ++i) {
       if (x + i > 0 && x + i + 1 < w) {
         const unsigned int shift = 8 * i;
         // Transposing the window swaps Gx and Gy and preserves the magnitude.
@@ -275,7 +275,7 @@ __device__ __forceinline__ void StorePackedSobelStrip(
   auto middle = UnpackSobelRow(left >> 8, center >> 8, right >> 8);
 
 #pragma unroll
-  for (unsigned int i = 0; i < kOverlapRowsPerThread; ++i) {
+  for (unsigned int i = 0; i < overlap_rows_per_thread; ++i) {
     if (y + i >= h) {
       break;
     }
@@ -298,16 +298,16 @@ __device__ __forceinline__ void SobelOverlappingWarp(const std::uint8_t *input,
   const unsigned int w = shape.width;
   const unsigned int h = shape.height;
   const auto y =
-      (blockIdx.y * blockDim.y + threadIdx.y) * kOverlapRowsPerThread;
+      (blockIdx.y * blockDim.y + threadIdx.y) * overlap_rows_per_thread;
   if (y >= h) {
     return;
   }
 
   // Each warp stays in one row and its first and last lanes supply the halo.
-  const auto lane = threadIdx.x % kWarpSize;
+  const auto lane = threadIdx.x % warp_size;
   const auto warp_x =
-      blockIdx.x * (blockDim.x / kWarpSize) + threadIdx.x / kWarpSize;
-  const auto x = warp_x * kWarpOutputColumns + lane - 1U;
+      blockIdx.x * (blockDim.x / warp_size) + threadIdx.x / warp_size;
+  const auto x = warp_x * warp_output_columns + lane - 1U;
   const auto index = static_cast<std::size_t>(y) * w + x;
   constexpr unsigned int mask = ~0U;
 
@@ -322,7 +322,7 @@ __device__ __forceinline__ void SobelOverlappingWarp(const std::uint8_t *input,
   const std::uint32_t left_tail = __shfl_up_sync(mask, tail, 1);
   const std::uint32_t right_tail = __shfl_down_sync(mask, tail, 1);
 
-  if (x >= w || lane == 0 || lane == kWarpSize - 1) {
+  if (x >= w || lane == 0 || lane == warp_size - 1) {
     return;
   }
   StorePackedSobelStrip(left | (static_cast<std::uint64_t>(left_tail) << 32),
@@ -336,14 +336,15 @@ __device__ __forceinline__ void SobelPairWithDirectHalo(
   const unsigned int w = shape.width;
   const unsigned int h = shape.height;
   const auto x = blockIdx.x * blockDim.x + threadIdx.x;
-  const auto y = (blockIdx.y * blockDim.y + threadIdx.y) * kPackedRowsPerThread;
+  const auto y =
+      (blockIdx.y * blockDim.y + threadIdx.y) * packed_rows_per_thread;
   const unsigned int mask = __ballot_sync(__activemask(), x < w && y < h);
   if (x >= w || y >= h) {
     return;
   }
 
   const auto index = static_cast<std::size_t>(y) * w + x;
-  const auto lane = (threadIdx.y * blockDim.x + threadIdx.x) % kWarpSize;
+  const auto lane = (threadIdx.y * blockDim.x + threadIdx.x) % warp_size;
   const std::uint32_t center = LoadPackedColumn(input, index, w, y, h);
   std::uint32_t left = __shfl_up_sync(mask, center, 1);
   std::uint32_t right = __shfl_down_sync(mask, center, 1);
@@ -353,7 +354,7 @@ __device__ __forceinline__ void SobelPairWithDirectHalo(
     left = LoadPackedColumn(input, index - 1, w, y, h);
   }
   if (interior_column &&
-      (threadIdx.x == blockDim.x - 1 || lane == kWarpSize - 1)) {
+      (threadIdx.x == blockDim.x - 1 || lane == warp_size - 1)) {
     right = LoadPackedColumn(input, index + 1, w, y, h);
   }
 
@@ -409,8 +410,8 @@ void LaunchSharedSobel(const std::uint8_t *input, std::uint8_t *output,
 void LaunchGrayscale(const std::uint8_t *rgb, std::uint8_t *gray,
                      std::size_t pixel_count) {
   const auto blocks =
-      static_cast<unsigned int>(1 + (pixel_count - 1) / kGrayscaleBlockSize);
-  GrayscaleKernel<<<blocks, kGrayscaleBlockSize>>>(rgb, gray, pixel_count);
+      static_cast<unsigned int>(1 + (pixel_count - 1) / grayscale_block_size);
+  GrayscaleKernel<<<blocks, grayscale_block_size>>>(rgb, gray, pixel_count);
   CUDA_CHECK(cudaGetLastError());
 }
 
@@ -425,21 +426,21 @@ void LaunchSobel(const std::uint8_t *input, std::uint8_t *output,
     case SobelMode::kShared:
       LaunchSharedSobel(
           input, output, shape,
-          dim3(BlockCount(shape.width, block.x * kSharedPixelsPerThread),
+          dim3(BlockCount(shape.width, block.x * shared_pixels_per_thread),
                grid.y),
           block);
       break;
     case SobelMode::kPackedShuffle: {
-      if (block.x % kWarpSize == 0) {
-        const auto columns =
-            BlockCount(shape.width, (block.x / kWarpSize) * kWarpOutputColumns);
+      if (block.x % warp_size == 0) {
+        const auto columns = BlockCount(
+            shape.width, (block.x / warp_size) * warp_output_columns);
         const auto rows =
-            BlockCount(shape.height, block.y * kOverlapRowsPerThread);
+            BlockCount(shape.height, block.y * overlap_rows_per_thread);
         SobelPackedShuffleKernel<true>
             <<<dim3(columns, rows), block>>>(input, output, shape);
       } else {
         const auto rows =
-            BlockCount(shape.height, block.y * kPackedRowsPerThread);
+            BlockCount(shape.height, block.y * packed_rows_per_thread);
         SobelPackedShuffleKernel<false>
             <<<dim3(grid.x, rows), block>>>(input, output, shape);
       }
