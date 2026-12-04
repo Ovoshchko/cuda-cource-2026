@@ -1,0 +1,5 @@
+Bank conflicts | 256 blocks | 32 lanes | 2048 reads per lane
+5 warm-ups | median of 21 CUDA-event samples per layout
+stride 32 | 0.3654 ms | IQR 0.5605% | PASS
+stride 33 | 0.0767 ms | IQR 2.6689% | PASS
+Stride 32 / stride 33: 4.7619x
