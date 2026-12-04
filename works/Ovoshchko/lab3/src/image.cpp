@@ -4,7 +4,7 @@
 #include <limits>
 #include <stdexcept>
 
-#include "../third_party/lodepng/lodepng.header"
+#include "../third_party/lodepng/system_header.h"
 
 namespace {
 
