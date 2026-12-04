@@ -17,7 +17,7 @@ std::unique_ptr<std::uint8_t, decltype(&cudaFree)> AllocateDevice(
 }  // namespace
 
 SobelMode ParseSobelMode(std::string_view name) {
-  for (const auto &variant : kSobelVariants) {
+  for (const auto &variant : sobel_variants) {
     if (name == variant.name) {
       return variant.mode;
     }

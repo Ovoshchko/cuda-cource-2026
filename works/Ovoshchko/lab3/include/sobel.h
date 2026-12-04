@@ -15,7 +15,7 @@ struct SobelVariant {
   std::string_view name;
 };
 
-inline constexpr SobelVariant kSobelVariants[] = {
+inline constexpr SobelVariant sobel_variants[] = {
     {SobelMode::kGlobal, "global"},
     {SobelMode::kShared, "shared"},
     {SobelMode::kPackedShuffle, "packed-shuffle"},

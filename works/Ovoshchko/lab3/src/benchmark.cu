@@ -28,8 +28,8 @@ constexpr int kBatchSize = 20;
 constexpr int kInteriorTolerance = 5;
 constexpr std::uint8_t kUnwrittenPixel = 123;
 constexpr unsigned int kSeed = 42;
-constexpr int kSobelX[3][3] = {{-1, 0, 1}, {-2, 0, 2}, {-1, 0, 1}};
-constexpr int kSobelY[3][3] = {{-1, -2, -1}, {0, 0, 0}, {1, 2, 1}};
+constexpr int sobel_x[3][3] = {{-1, 0, 1}, {-2, 0, 2}, {-1, 0, 1}};
+constexpr int sobel_y[3][3] = {{-1, -2, -1}, {0, 0, 0}, {1, 2, 1}};
 
 using Pixels = std::vector<std::uint8_t>;
 using Event = std::unique_ptr<CUevent_st, decltype(&cudaEventDestroy)>;
@@ -147,8 +147,8 @@ Pixels ReferenceSobel(ImageShape shape, const Pixels &input) {
         const auto row = static_cast<std::size_t>(y + dy - 1) * stride;
         for (int dx = 0; dx < 3; ++dx) {
           const int pixel = input[row + x + dx - 1];
-          gx += kSobelX[dy][dx] * pixel;
-          gy += kSobelY[dy][dx] * pixel;
+          gx += sobel_x[dy][dx] * pixel;
+          gy += sobel_y[dy][dx] * pixel;
         }
       }
       const int magnitude = std::lround(std::sqrt(gx * gx + gy * gy));
@@ -263,7 +263,7 @@ bool RunCase(ImageShape shape, const Pixels &input, const Options &options,
               << " in the interior";
   }
   std::cout << '\n';
-  for (const auto &[mode, name] : kSobelVariants) {
+  for (const auto &[mode, name] : sobel_variants) {
     if (!options.Includes(mode)) {
       continue;
     }
