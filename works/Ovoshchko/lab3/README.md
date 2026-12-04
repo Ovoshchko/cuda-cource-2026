@@ -66,7 +66,7 @@ cmake --build build --target submission benchmark
 на рамке — нули. Для псевдослучайных изображений и PNG CPU-эталон вычисляет
 градиент явными масками `3×3`. Допуск нулевой на рамке и 5 внутри. В логе
 указаны допуск, максимальная ошибка, число различающихся пикселей и число
-пикселей вне допуска. Для реального изображения скрипт запускает `submission`, затем
+пикселей вне допуска. Для реального изображения запускается `submission`, затем
 `benchmark --check-output` сравнивает сохранённый PNG с CPU-эталоном по пикселям,
 включая преобразование RGB в grayscale, размеры и число каналов.
 
@@ -116,9 +116,8 @@ global memory, а маска учитывает неполный варп. Об�
 запись PNG происходят вне замера. Каждый PNG из `data/` проверяется численно
 и измеряется с блоками `8×8`, `16×16` и `32×8`.
 
-Nsight Compute снимает один запуск после прогрева для блоков `8×8` и `32×8`
-на PNG из `--input` скрипта. В основном прогоне использовался
-`imba_ava_rgb.png` размером 1024×1536.
+Nsight Compute снимает один запуск после прогрева для блоков `8×8` и `32×8`.
+В основном прогоне использовался `imba_ava_rgb.png` размером 1024×1536.
 Раздел Source Counters и исходник в `.ncu-rep` позволяют сопоставить счётчики
 с загрузкой halo.
 [Разделы отчёта Nsight Compute](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#sections-and-sets)
@@ -285,37 +284,55 @@ Duration показывает время выбранного запуска в 
 
 ### Полный запуск
 
-На машине с NVIDIA GPU нужны Python 3.9+, CUDA Toolkit и Nsight Compute
-(`ncu` в `PATH`).
+На машине с NVIDIA GPU нужны CMake, CUDA Toolkit и Nsight Compute
+(`ncu` в `PATH`). Выполните команды из папки лабораторной.
 
 ```bash
-python3 tests/run_gpu.py
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target submission benchmark
+mkdir -p build/reports
+
+for mode in global shared packed-shuffle; do
+  checks=(127x17 128x17 129x17 641x479)
+  if [[ "$mode" == packed-shuffle ]]; then
+    checks+=(30x17 31x17 61x18 --block 8x8 --block 16x16 --block 32x8
+             --block 7x8 --block 33x3 --block 64x4)
+  fi
+  ./build/benchmark --check --mode "$mode" "${checks[@]}" \
+    --input data/imba_ava_rgb.png \
+    --input data/mont-mercou-700x300.png \
+    --input data/mont-mercou-7000x3000.png \
+    | tee "build/reports/check-$mode.log"
+  ./build/submission --input data/imba_ava_rgb.png \
+    --output "build/reports/edges-$mode.png" --mode "$mode"
+  ./build/benchmark --check-output data/imba_ava_rgb.png "build/reports/edges-$mode.png"
+done
+
+./build/benchmark | tee build/reports/timings.log
 ```
 
-Чтобы проверить через `submission` и профилировать большую панораму, передайте
-`--input`. Таблица замеров по-прежнему включает все PNG из `data/`.
+Для профилирования всех трёх ядер запустите:
 
 ```bash
-python3 tests/run_gpu.py --input data/mont-mercou-7000x3000.png
+for entry in global:SobelGlobalKernel shared:SobelSharedKernel packed-shuffle:SobelPackedShuffleKernel; do
+  mode=${entry%%:*}
+  kernel=${entry#*:}
+  for block in 8x8 32x8; do
+    profile="build/reports/profile-$mode-$block"
+    ncu --kernel-name-base function --kernel-name "$kernel" \
+      --launch-skip 5 --launch-count 1 --import-source yes \
+      --section SpeedOfLight --section ComputeWorkloadAnalysis \
+      --section InstructionStats --section LaunchStats --section Occupancy \
+      --section MemoryWorkloadAnalysis --section MemoryWorkloadAnalysis_Tables \
+      --section SchedulerStats --section WarpStateStats --section SourceCounters \
+      --page details --print-details all --force-overwrite --export "$profile.ncu-rep" \
+      ./build/benchmark --mode "$mode" --block "$block" --input data/imba_ava_rgb.png \
+      > "$profile.log" 2>&1
+  done
+done
 ```
 
-Каждый запуск перезаписывает отчёты в `build/reports/`. Там лежат сведения
-об окружении, логи сборки и проверок, PNG с результатами, таблица `timings.csv`,
-сводка `summary.md` и профили `.ncu-rep` с текстовыми отчётами.
-Режимы с ошибкой корректности пропускаются
-в замерах и профилировании. Остальные режимы продолжают выполняться, а скрипт
-возвращает ненулевой код при сбое сборки, проверки, замера или профилирования.
-
-Чтобы ограничить запуск обязательными режимами, передайте
-`--mode global --mode shared`. Для другой GPU укажите её архитектуру
-через `--arch`. Для сравнения до и после изменения один раз сохраните копию
-базового отчёта, а следующий запуск выполните с `--baseline` на той же GPU.
-
-```bash
-cp -R build/reports build/reports-before
-# После изменения ядра
-python3 tests/run_gpu.py --baseline build/reports-before
-```
-
-В сводке появится отношение прежнего времени к новому для совпадающих
-режима, PNG и блока. Для сравнения используйте базовый прогон на том же наборе PNG.
+Чтобы профилировать панораму, замените вход в команде `ncu` на
+`data/mont-mercou-7000x3000.png`. Для сравнения до и после сохраните времена
+из `build/reports/timings.log` и повторите замер на той же GPU. Ускорение
+равно прежнему времени, делённому на новое, для того же режима, PNG и блока.
