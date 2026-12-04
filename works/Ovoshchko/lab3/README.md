@@ -22,8 +22,9 @@
 590.48.01, CUDA Toolkit 13.1 (nvcc 13.1.115), GCC 13.3.0, CMake 3.28.3
 и Nsight Compute 2026.3.1.0. Для сборки нужны CMake ≥ 3.20, CUDA Toolkit
 и компилятор с C++17.
-Чтение и запись PNG использует LodePNG из `third_party/lodepng`. Исходники
-компилируются вместе с лабораторной. [Ревизия LodePNG](https://github.com/lvandeve/lodepng/tree/7b2893e35891c0c85bee5595caafaf3c2044b409)
+Чтение и запись PNG использует LodePNG из `third_party/lodepng`. CMake копирует
+оригинальные файлы библиотеки без изменений в папку сборки под именами
+`lodepng.h` и `lodepng.cpp`. [Ревизия LodePNG](https://github.com/lvandeve/lodepng/tree/7b2893e35891c0c85bee5595caafaf3c2044b409)
 Архитектура по умолчанию — SM 7.5. Для другой GPU укажите её compute capability
 через `-DCMAKE_CUDA_ARCHITECTURES`.
 

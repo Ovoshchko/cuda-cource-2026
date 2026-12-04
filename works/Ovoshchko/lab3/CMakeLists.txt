@@ -8,8 +8,15 @@ project(lab3 LANGUAGES CXX CUDA)
 add_library(sobel STATIC src/device_image.cu src/kernels.cu)
 target_include_directories(sobel PUBLIC include)
 
-add_library(image_io STATIC src/image.cpp third_party/lodepng/lodepng.cpp)
-target_include_directories(image_io PUBLIC include PRIVATE third_party/lodepng)
+set(LODEPNG_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/lodepng")
+configure_file(third_party/lodepng/lodepng.header "${LODEPNG_BUILD_DIR}/lodepng.h" COPYONLY)
+configure_file(third_party/lodepng/lodepng.source "${LODEPNG_BUILD_DIR}/lodepng.cpp" COPYONLY)
+
+add_library(image_io STATIC src/image.cpp "${LODEPNG_BUILD_DIR}/lodepng.cpp")
+target_include_directories(
+  image_io
+  PUBLIC include
+  PRIVATE "${LODEPNG_BUILD_DIR}")
 target_compile_features(image_io PRIVATE cxx_std_17)
 
 add_executable(submission src/main.cu)

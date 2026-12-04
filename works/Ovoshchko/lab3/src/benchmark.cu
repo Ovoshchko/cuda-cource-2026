@@ -268,8 +268,7 @@ bool RunCase(ImageShape shape, const Pixels &input, const Options &options,
       continue;
     }
     for (const auto block : options.blocks) {
-      std::cout << "  " << name << " | " << block.x << 'x' << block.y
-                << " | ";
+      std::cout << "  " << name << " | " << block.x << 'x' << block.y << " | ";
       if (options.check) {
         passed &= Check(device, mode, block, shape, expected, actual,
                         interior_tolerance);
