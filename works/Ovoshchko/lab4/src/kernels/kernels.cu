@@ -8,7 +8,7 @@
 namespace lab4 {
 namespace {
 
-constexpr unsigned int kThreadsPerBlock = 256;
+constexpr unsigned int threads_per_block = 256;
 
 __global__ void ComputeMseTermsKernel(const float *predictions,
                                       const float *targets, std::size_t count,
@@ -25,7 +25,7 @@ __global__ void ComputeMseTermsKernel(const float *predictions,
 
 __global__ void ReduceMseKernel(const float *squared_errors, std::size_t count,
                                 float *mean) {
-  __shared__ float sums[kThreadsPerBlock];
+  __shared__ float sums[threads_per_block];
 
   const unsigned int tid = threadIdx.x;
   const std::size_t index =
@@ -63,8 +63,8 @@ void ComputeMseTerms(const float *predictions, const float *targets,
     throw std::invalid_argument("Cannot compute MSE terms for an empty batch");
   }
 
-  const std::size_t blocks = 1 + (count - 1) / kThreadsPerBlock;
-  ComputeMseTermsKernel<<<blocks, kThreadsPerBlock>>>(
+  const std::size_t blocks = 1 + (count - 1) / threads_per_block;
+  ComputeMseTermsKernel<<<blocks, threads_per_block>>>(
       predictions, targets, count, squared_errors, prediction_gradient);
   CUDA_CHECK(cudaGetLastError());
 }
@@ -75,8 +75,8 @@ void ReduceMse(const float *squared_errors, std::size_t count, float *mean) {
   }
 
   CUDA_CHECK(cudaMemsetAsync(mean, 0, sizeof(*mean)));
-  const std::size_t blocks = 1 + (count - 1) / kThreadsPerBlock;
-  ReduceMseKernel<<<blocks, kThreadsPerBlock>>>(squared_errors, count, mean);
+  const std::size_t blocks = 1 + (count - 1) / threads_per_block;
+  ReduceMseKernel<<<blocks, threads_per_block>>>(squared_errors, count, mean);
   CUDA_CHECK(cudaGetLastError());
 }
 
@@ -86,9 +86,9 @@ void LaunchSgdUpdate(float *parameters, const float *gradients,
     return;
   }
 
-  const std::size_t blocks = 1 + (count - 1) / kThreadsPerBlock;
-  SgdUpdateKernel<<<blocks, kThreadsPerBlock>>>(parameters, gradients, count,
-                                                learning_rate);
+  const std::size_t blocks = 1 + (count - 1) / threads_per_block;
+  SgdUpdateKernel<<<blocks, threads_per_block>>>(parameters, gradients, count,
+                                                 learning_rate);
   CUDA_CHECK(cudaGetLastError());
 }
 
