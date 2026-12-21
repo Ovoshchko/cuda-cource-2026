@@ -5,9 +5,10 @@
 #include <vector>
 
 #include "config/training.h"
-#include "io/cifar100.h"
 
 namespace lab5 {
+
+struct CifarSample;
 
 void RunTraining(const std::vector<CifarSample> &samples,
                  const std::filesystem::path &checkpoint,
