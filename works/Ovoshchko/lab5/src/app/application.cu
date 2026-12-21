@@ -56,14 +56,16 @@ struct InputBatch {
         pinned_raw(AllocatePinned<RawImage>(
             gpu && staging == HostStaging::kPinned ? capacity : 0)),
         pageable_raw(gpu && !pinned_raw ? capacity : 0),
-        pinned_images(AllocatePinned<float>(
-            !gpu && staging == HostStaging::kPinned ? capacity * kImageElements
-                                                    : 0)),
+        pinned_images(
+            AllocatePinned<float>(!gpu && staging == HostStaging::kPinned
+                                      ? capacity * image_elements_constant
+                                      : 0)),
         pinned_labels(AllocatePinned<int>(
             staging == HostStaging::kPinned ? capacity : 0)),
-        pageable_images(gpu || pinned_images ? 0 : capacity * kImageElements),
+        pageable_images(
+            gpu || pinned_images ? 0 : capacity * image_elements_constant),
         pageable_labels(pinned_labels ? 0 : capacity),
-        images(AllocateDevice<float>(capacity * kImageElements)),
+        images(AllocateDevice<float>(capacity * image_elements_constant)),
         labels(AllocateDevice<int>(capacity)) {}
 
   float *HostImages() {
@@ -119,8 +121,8 @@ void PrepareInput(InputBatch &input, const std::vector<CifarSample> &samples,
     CopyCuda(input.raw.get(), input.HostRaw(), count, cudaMemcpyHostToDevice,
              stream);
   } else {
-    CopyCuda(input.images.get(), input.HostImages(), count * kImageElements,
-             cudaMemcpyHostToDevice, stream);
+    CopyCuda(input.images.get(), input.HostImages(),
+             count * image_elements_constant, cudaMemcpyHostToDevice, stream);
   }
   CopyCuda(input.labels.get(), input.HostLabels(), count,
            cudaMemcpyHostToDevice, stream);
@@ -138,10 +140,11 @@ class BatchRunner {
               bool gpu, bool prefetch = false)
       : stream_(stream),
         first_(capacity, staging, gpu),
-        host_logits_(AllocatePinned<float>(capacity * kClassCount)),
+        host_logits_(AllocatePinned<float>(capacity * class_count_constant)),
         host_loss_(AllocatePinned<float>(1)),
-        probabilities_(AllocateDevice<float>(capacity * kClassCount)),
-        logits_gradient_(AllocateDevice<float>(capacity * kClassCount)),
+        probabilities_(AllocateDevice<float>(capacity * class_count_constant)),
+        logits_gradient_(
+            AllocateDevice<float>(capacity * class_count_constant)),
         loss_(AllocateDevice<float>(1)) {
     if (prefetch) {
       upload_ = MakeCudaStream();
@@ -164,6 +167,8 @@ class BatchRunner {
  private:
   void Enqueue(AlexNet &model, InputBatch &input, std::size_t count,
                float rate);
+  void FinishBatch(InputBatch &input, std::size_t count, bool training,
+                   EpochMetrics &metrics);
   void AccumulateTimings(bool training, EpochMetrics &metrics) const;
 
   CudaStream stream_;
@@ -208,23 +213,7 @@ EpochMetrics BatchRunner::Run(AlexNet &model,
     if (next && offset + count < indices.size()) {
       prepare(*next, offset + count);
     }
-    events_[kDownloaded].Wait();
-    if (!std::isfinite(host_loss_.get()[0])) {
-      throw std::runtime_error("Cross-entropy loss is not finite");
-    }
-    metrics.loss_sum += static_cast<double>(host_loss_.get()[0]) * count;
-    AccumulateEvaluation(host_logits_.get(), current->HostLabels(), count,
-                         metrics.evaluation);
-    const auto &uploaded = current->raw ? current->uploaded : current->ready;
-    const float upload_ms = uploaded.MillisecondsSince(current->start);
-    if (current->raw) {
-      const auto elapsed = current->ready.MillisecondsSince(uploaded);
-      metrics.preprocess_ms += elapsed;
-      metrics.step_ms += elapsed;
-    }
-    metrics.upload_ms += upload_ms;
-    metrics.step_ms += upload_ms;
-    AccumulateTimings(learning_rate > 0.0f, metrics);
+    FinishBatch(*current, count, learning_rate > 0.0f, metrics);
     if (next) {
       std::swap(current, next);
     }
@@ -233,6 +222,27 @@ EpochMetrics BatchRunner::Run(AlexNet &model,
                                   std::chrono::steady_clock::now() - begin)
                                   .count();
   return metrics;
+}
+
+void BatchRunner::FinishBatch(InputBatch &input, std::size_t count,
+                              bool training, EpochMetrics &metrics) {
+  events_[kDownloaded].Wait();
+  if (!std::isfinite(host_loss_.get()[0])) {
+    throw std::runtime_error("Cross-entropy loss is not finite");
+  }
+  metrics.loss_sum += static_cast<double>(host_loss_.get()[0]) * count;
+  AccumulateEvaluation(host_logits_.get(), input.HostLabels(), count,
+                       metrics.evaluation);
+  const auto &uploaded = input.raw ? input.uploaded : input.ready;
+  const float upload_ms = uploaded.MillisecondsSince(input.start);
+  if (input.raw) {
+    const auto elapsed = input.ready.MillisecondsSince(uploaded);
+    metrics.preprocess_ms += elapsed;
+    metrics.step_ms += elapsed;
+  }
+  metrics.upload_ms += upload_ms;
+  metrics.step_ms += upload_ms;
+  AccumulateTimings(training, metrics);
 }
 
 void BatchRunner::Enqueue(AlexNet &model, InputBatch &input, std::size_t count,
@@ -244,7 +254,7 @@ void BatchRunner::Enqueue(AlexNet &model, InputBatch &input, std::size_t count,
   SoftmaxCrossEntropyForward(logits, input.labels.get(), count,
                              probabilities_.get(), loss_.get(), stream_);
   events_[kLoss].Record(stream_);
-  CopyCuda(host_logits_.get(), logits, count * kClassCount,
+  CopyCuda(host_logits_.get(), logits, count * class_count_constant,
            cudaMemcpyDeviceToHost, stream_);
   events_[kLogitsDownloaded].Record(stream_);
   if (training) {
@@ -345,21 +355,11 @@ void PrintSettings(const TrainingOptions &options, std::size_t capacity,
   std::cout << '\n';
 }
 
-}  // namespace
-
-void RunTraining(const std::vector<CifarSample> &samples,
+void TrainEpochs(const std::vector<CifarSample> &samples,
                  const std::filesystem::path &checkpoint,
-                 const TrainingOptions &options) {
-  const auto validation_count =
-      options.validation_count.value_or(samples.size() / kValidationDivisor);
-  auto split =
-      SplitTrainingData(samples.size(), validation_count, options.seed);
-  const auto capacity = std::min(options.batch_size, samples.size());
-  auto stream = MakeCudaStream();
-  AlexNet model(capacity, options.seed, stream.get(), options.momentum,
-                options.weight_decay, options.autotune);
-  BatchRunner runner(capacity, stream.get(), options.staging,
-                     options.gpu_preprocess, options.prefetch);
+                 const TrainingOptions &options, DatasetSplit &split,
+                 std::size_t capacity, CudaStream stream, AlexNet &model,
+                 BatchRunner &runner) {
   std::mt19937 random(options.seed);
 
   PrintSettings(options, capacity, split.validation.size());
@@ -369,16 +369,16 @@ void RunTraining(const std::vector<CifarSample> &samples,
   CudaEvent epoch_end;
   std::size_t best_epoch = 0, best_correct = 0;
   std::vector<float> best_parameters;
-  start.Record(stream.get());
+  start.Record(stream);
   for (std::size_t epoch = 0; epoch < options.epochs; ++epoch) {
     const float rate = options.LearningRate(epoch);
-    epoch_start.Record(stream.get());
+    epoch_start.Record(stream);
     std::shuffle(split.train.begin(), split.train.end(), random);
     const auto train = runner.Run(model, samples, split.train, capacity, rate,
                                   options.augment, options.seed, epoch + 1);
     const auto validation = runner.Run(model, samples, split.validation,
                                        capacity, 0.0f, options.augment);
-    epoch_end.Record(stream.get());
+    epoch_end.Record(stream);
     epoch_end.Wait();
     if (!split.validation.empty() &&
         (best_epoch == 0 || validation.evaluation.correct > best_correct)) {
@@ -392,7 +392,7 @@ void RunTraining(const std::vector<CifarSample> &samples,
               << " epoch_stream_ms=" << epoch_end.MillisecondsSince(epoch_start)
               << '\n';
   }
-  end.Record(stream.get());
+  end.Record(stream);
   end.Wait();
   std::cout << "training_stream_ms=" << end.MillisecondsSince(start) << '\n';
   if (best_epoch == 0) {
@@ -401,6 +401,25 @@ void RunTraining(const std::vector<CifarSample> &samples,
   }
   std::cout << "checkpoint_epoch=" << best_epoch << '\n';
   WriteCheckpoint(checkpoint, best_parameters, options.augment);
+}
+
+}  // namespace
+
+void RunTraining(const std::vector<CifarSample> &samples,
+                 const std::filesystem::path &checkpoint,
+                 const TrainingOptions &options) {
+  const auto validation_count = options.validation_count.value_or(
+      samples.size() / validation_divisor_constant);
+  auto split =
+      SplitTrainingData(samples.size(), validation_count, options.seed);
+  const auto capacity = std::min(options.batch_size, samples.size());
+  auto stream = MakeCudaStream();
+  AlexNet model(capacity, options.seed, stream.get(), options.momentum,
+                options.weight_decay, options.autotune);
+  BatchRunner runner(capacity, stream.get(), options.staging,
+                     options.gpu_preprocess, options.prefetch);
+  TrainEpochs(samples, checkpoint, options, split, capacity, stream.get(),
+              model, runner);
 }
 
 void RunEvaluation(const std::vector<CifarSample> &samples,

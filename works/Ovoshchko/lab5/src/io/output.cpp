@@ -38,7 +38,7 @@ void RejectOutputAlias(const std::filesystem::path &output,
 void WritePredictions(const std::filesystem::path &path,
                       const std::vector<int> &predictions) {
   if (!std::all_of(predictions.begin(), predictions.end(), [](int label) {
-        return label >= 0 && label < kClassCount;
+        return label >= 0 && label < class_count_constant;
       })) {
     throw std::runtime_error("Prediction outside the CIFAR-100 class range");
   }

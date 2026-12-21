@@ -135,6 +135,28 @@ void ValidateOptions(const Options &options) {
   }
 }
 
+void ParseValueOption(Options &options, std::string_view flag,
+                      const char *value) {
+  if (flag == "--input") {
+    options.input = value;
+  } else if (flag == "--output") {
+    options.output = value;
+  } else if (flag == "--mode") {
+    options.mode = ParseMode(value);
+  } else if (flag == "--batch-size") {
+    options.training.batch_size = ParseInteger<std::size_t>(flag, value);
+  } else if (flag == "--staging") {
+    options.training.staging = ParseStaging(value);
+  } else if (flag == "--errors-output") {
+    if (*value == '\0') {
+      throw std::invalid_argument("--errors-output requires a path");
+    }
+    options.errors_output = value;
+  } else {
+    ParseTrainingOption(flag, value, options);
+  }
+}
+
 Options ParseOptions(int argc, char **argv) {
   Options options;
   for (int i = 1; i < argc; ++i) {
@@ -154,24 +176,7 @@ Options ParseOptions(int argc, char **argv) {
       throw std::invalid_argument("Missing value for " + std::string(flag));
     }
     const char *value = argv[++i];
-    if (flag == "--input") {
-      options.input = value;
-    } else if (flag == "--output") {
-      options.output = value;
-    } else if (flag == "--mode") {
-      options.mode = ParseMode(value);
-    } else if (flag == "--batch-size") {
-      options.training.batch_size = ParseInteger<std::size_t>(flag, value);
-    } else if (flag == "--staging") {
-      options.training.staging = ParseStaging(value);
-    } else if (flag == "--errors-output") {
-      if (*value == '\0') {
-        throw std::invalid_argument("--errors-output requires a path");
-      }
-      options.errors_output = value;
-    } else {
-      ParseTrainingOption(flag, value, options);
-    }
+    ParseValueOption(options, flag, value);
   }
   ValidateOptions(options);
   return options;
@@ -183,7 +188,7 @@ void PrintHelp() {
       defaults.staging == lab5::HostStaging::kPinned ? "pinned" : "pageable";
   std::cout
       << "Usage: submission --input PATH --output PATH [--mode train|eval]\n"
-      << "Input: a binary CIFAR-100 file (" << lab5::kRecordBytes
+      << "Input: a binary CIFAR-100 file (" << lab5::record_bytes_constant
       << " bytes per record).\n"
       << "Train: write weights to --output. Options: --autotune, --prefetch, "
          "--augment (crop, flip, RGB normalization), --epochs N ("
@@ -193,7 +198,7 @@ void PrintHelp() {
       << defaults.weight_decay
       << "), --cosine-min-lr F or --lr-drop-after N --lr-after-drop F, "
          "--validation-count N (1/"
-      << lab5::kValidationDivisor << " of input records).\n"
+      << lab5::validation_divisor_constant << " of input records).\n"
       << "Eval (default): read model.ckpt next to --input and write one "
          "class per line to --output. Use --errors-output PATH to save "
          "zero-based indices of incorrect predictions.\n"
@@ -218,6 +223,23 @@ void CheckErrorsOutput(const Options &options,
   }
 }
 
+void Evaluate(const Options &options,
+              const std::vector<lab5::CifarSample> &samples) {
+  const auto checkpoint = options.input.parent_path() / "model.ckpt";
+  bool normalized = false;
+  const auto parameters = lab5::ReadCheckpoint(checkpoint, &normalized);
+  lab5::RejectOutputAlias(options.output, checkpoint);
+  CheckErrorsOutput(options, checkpoint);
+#ifdef LAB5_WITH_CUDA
+  lab5::RunEvaluation(samples, parameters, options.output,
+                      options.errors_output, options.training.batch_size,
+                      options.training.staging, normalized,
+                      options.training.gpu_preprocess);
+#else
+  throw std::runtime_error("Inference requires a CUDA build");
+#endif
+}
+
 void Run(const Options &options) {
   const auto samples = lab5::ReadCifar100(options.input);
   lab5::RejectOutputAlias(options.output, options.input);
@@ -234,19 +256,7 @@ void Run(const Options &options) {
 #endif
   }
 
-  const auto checkpoint = options.input.parent_path() / "model.ckpt";
-  bool normalized = false;
-  const auto parameters = lab5::ReadCheckpoint(checkpoint, &normalized);
-  lab5::RejectOutputAlias(options.output, checkpoint);
-  CheckErrorsOutput(options, checkpoint);
-#ifdef LAB5_WITH_CUDA
-  lab5::RunEvaluation(samples, parameters, options.output,
-                      options.errors_output, options.training.batch_size,
-                      options.training.staging, normalized,
-                      options.training.gpu_preprocess);
-#else
-  throw std::runtime_error("Inference requires a CUDA build");
-#endif
+  Evaluate(options, samples);
 }
 
 }  // namespace

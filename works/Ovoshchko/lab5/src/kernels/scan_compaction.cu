@@ -10,15 +10,15 @@ namespace {
 template <typename T>
 __global__ void ScanBlocks(const T *input, std::size_t count,
                            std::size_t *offsets, std::size_t *block_sums) {
-  __shared__ std::size_t values[kScanThreads];
+  __shared__ std::size_t values[scan_threads_constant];
   const unsigned int t = threadIdx.x;
   const std::size_t i = std::size_t{blockIdx.x} * blockDim.x + t;
   values[t] = i < count ? input[i] : 0;
   __syncthreads();
 
-  for (unsigned int stride = 1; stride < kScanThreads; stride *= 2) {
+  for (unsigned int stride = 1; stride < scan_threads_constant; stride *= 2) {
     const unsigned int end = (t + 1) * 2 * stride - 1;
-    if (end < kScanThreads) {
+    if (end < scan_threads_constant) {
       values[end] += values[end - stride];
     }
     __syncthreads();
@@ -26,15 +26,16 @@ __global__ void ScanBlocks(const T *input, std::size_t count,
 
   if (t == 0) {
     if (block_sums != nullptr) {
-      block_sums[blockIdx.x] = values[kScanThreads - 1];
+      block_sums[blockIdx.x] = values[scan_threads_constant - 1];
     }
-    values[kScanThreads - 1] = 0;
+    values[scan_threads_constant - 1] = 0;
   }
   __syncthreads();
 
-  for (unsigned int stride = kScanThreads / 2; stride > 0; stride /= 2) {
+  for (unsigned int stride = scan_threads_constant / 2; stride > 0;
+       stride /= 2) {
     const unsigned int end = (t + 1) * 2 * stride - 1;
-    if (end < kScanThreads) {
+    if (end < scan_threads_constant) {
       const auto left = values[end - stride];
       values[end - stride] = values[end];
       values[end] += left;
@@ -58,17 +59,17 @@ __global__ void AddBlockOffsets(std::size_t *offsets, std::size_t count,
 template <typename T>
 void Scan(const T *input, std::size_t count, std::size_t *offsets,
           cudaStream_t stream) {
-  const auto blocks = BlocksFor(count, kScanThreads);
+  const auto blocks = BlocksFor(count, scan_threads_constant);
   auto block_sums = AllocateDevice<std::size_t>(blocks > 1 ? blocks : 0);
-  ScanBlocks<<<blocks, kScanThreads, 0, stream>>>(input, count, offsets,
-                                                  block_sums.get());
+  ScanBlocks<<<blocks, scan_threads_constant, 0, stream>>>(
+      input, count, offsets, block_sums.get());
   CheckCuda(cudaGetLastError(), "ScanBlocks");
 
   if (blocks > 1) {
     auto block_offsets = AllocateDevice<std::size_t>(blocks);
     Scan(block_sums.get(), blocks, block_offsets.get(), stream);
-    AddBlockOffsets<<<blocks, kScanThreads, 0, stream>>>(offsets, count,
-                                                         block_offsets.get());
+    AddBlockOffsets<<<blocks, scan_threads_constant, 0, stream>>>(
+        offsets, count, block_offsets.get());
     CheckCuda(cudaGetLastError(), "AddBlockOffsets");
   }
 }
@@ -98,8 +99,9 @@ void ExclusiveScan(const int *mask, std::size_t count, std::size_t *offsets,
 void ScatterErrors(const int *mask, const std::size_t *offsets,
                    std::size_t count, std::size_t *indices, CudaStream stream) {
   if (count != 0) {
-    ScatterErrorsKernel<<<BlocksFor(count, kScanThreads), kScanThreads, 0,
-                          stream>>>(mask, offsets, count, indices);
+    ScatterErrorsKernel<<<BlocksFor(count, scan_threads_constant),
+                          scan_threads_constant, 0, stream>>>(mask, offsets,
+                                                              count, indices);
     CheckCuda(cudaGetLastError(), "ScatterErrors");
   }
 }

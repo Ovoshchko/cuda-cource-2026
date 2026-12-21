@@ -12,14 +12,17 @@
 namespace lab5 {
 namespace {
 
-constexpr std::array<char, 8> kMagic{'L', 'A', 'B', '5', 'C', 'K', 'P', '1'};
-constexpr std::array<char, 8> kNormalizedMagic{'L', 'A', 'B', '5',
-                                               'C', 'K', 'P', '2'};
-constexpr std::streamoff kHeaderSize = kMagic.size() + sizeof(std::uint32_t);
-constexpr std::streamoff kMaxCheckpointBytes = 128 * 1024 * 1024;
-constexpr std::streamoff kParameterBytes = sizeof(float);
-constexpr std::size_t kMaxParameters =
-    (kMaxCheckpointBytes - kHeaderSize) / kParameterBytes;
+constexpr std::array<char, 8> magic_constant{'L', 'A', 'B', '5',
+                                             'C', 'K', 'P', '1'};
+constexpr std::array<char, 8> normalized_magic_constant{'L', 'A', 'B', '5',
+                                                        'C', 'K', 'P', '2'};
+constexpr std::streamoff header_size_constant =
+    magic_constant.size() + sizeof(std::uint32_t);
+constexpr std::streamoff max_checkpoint_bytes_constant = 128 * 1024 * 1024;
+constexpr std::streamoff parameter_bytes_constant = sizeof(float);
+constexpr std::size_t max_parameters_constant =
+    (max_checkpoint_bytes_constant - header_size_constant) /
+    parameter_bytes_constant;
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
 
 bool AllFinite(const std::vector<float> &parameters) {
@@ -50,43 +53,45 @@ std::vector<float> ReadCheckpoint(const std::filesystem::path &path,
   }
   std::ifstream input(path, std::ios::binary | std::ios::ate);
   const std::streamoff size = input.tellg();
-  if (size <= kHeaderSize || size > kMaxCheckpointBytes) {
+  if (size <= header_size_constant || size > max_checkpoint_bytes_constant) {
     throw std::invalid_argument("Invalid checkpoint size: " + path.string());
   }
   input.seekg(0);
 
-  std::array<char, kMagic.size()> magic{};
+  std::array<char, magic_constant.size()> magic{};
   std::uint32_t count = 0;
   input.read(magic.data(), magic.size());
   input.read(reinterpret_cast<char *>(&count), sizeof(count));
-  if (!input || (magic != kMagic && magic != kNormalizedMagic) || count == 0 ||
-      count > kMaxParameters || size != kHeaderSize + count * kParameterBytes) {
+  if (!input ||
+      (magic != magic_constant && magic != normalized_magic_constant) ||
+      count == 0 || count > max_parameters_constant ||
+      size != header_size_constant + count * parameter_bytes_constant) {
     throw std::invalid_argument("Invalid checkpoint header: " + path.string());
   }
 
   std::vector<float> parameters(count);
   if (!input.read(reinterpret_cast<char *>(parameters.data()),
-                  size - kHeaderSize) ||
+                  size - header_size_constant) ||
       !AllFinite(parameters)) {
     throw std::invalid_argument("Invalid checkpoint parameters: " +
                                 path.string());
   }
   if (normalized) {
-    *normalized = magic == kNormalizedMagic;
+    *normalized = magic == normalized_magic_constant;
   }
   return parameters;
 }
 
 void WriteCheckpoint(const std::filesystem::path &path,
                      const std::vector<float> &parameters, bool normalized) {
-  if (parameters.empty() || parameters.size() > kMaxParameters ||
+  if (parameters.empty() || parameters.size() > max_parameters_constant ||
       !AllFinite(parameters)) {
     throw std::runtime_error("Invalid parameters for checkpoint");
   }
   CheckCheckpointOutput(path);
   std::ofstream output(path, std::ios::binary);
   const auto count = static_cast<std::uint32_t>(parameters.size());
-  const auto &magic = normalized ? kNormalizedMagic : kMagic;
+  const auto &magic = normalized ? normalized_magic_constant : magic_constant;
   output.write(magic.data(), magic.size());
   output.write(reinterpret_cast<const char *>(&count), sizeof(count));
   output.write(reinterpret_cast<const char *>(parameters.data()),

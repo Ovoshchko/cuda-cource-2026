@@ -11,7 +11,7 @@ namespace {
 using namespace lab5;
 using namespace lab5::test;
 
-constexpr int kRepeats = 20;
+constexpr int repeats_constant = 20;
 
 void LayerNormCase(std::size_t rows, std::size_t features, CudaStream stream) {
   const auto count = rows * features;
@@ -35,13 +35,13 @@ void LayerNormCase(std::size_t rows, std::size_t features, CudaStream stream) {
   const auto dx = AllocateDevice<float>(count);
   const auto dg = AllocateDevice<float>(features);
   const auto db = AllocateDevice<float>(features);
-  const auto forward_ms = Measure(stream, kRepeats, [&] {
+  const auto forward_ms = Measure(stream, repeats_constant, [&] {
     LayerNormForward(x.get(), scale.get(), bias.get(), rows, features, epsilon,
                      y.get(), mean.get(), inv.get(), stream);
   });
   const auto bytes = LayerNormWorkspaceBytes(rows, features);
   auto workspace = AllocateDevice<unsigned char>(bytes);
-  const auto backward_ms = Measure(stream, kRepeats, [&] {
+  const auto backward_ms = Measure(stream, repeats_constant, [&] {
     LayerNormBackward(x.get(), scale.get(), dz.get(), mean.get(), inv.get(),
                       rows, features, dx.get(), dg.get(), db.get(), stream,
                       workspace.get(), bytes);
@@ -62,13 +62,13 @@ void LayerNormCase(std::size_t rows, std::size_t features, CudaStream stream) {
 }
 
 void SoftmaxCase(std::size_t rows, CudaStream stream) {
-  const auto count = rows * kClassCount;
+  const auto count = rows * class_count_constant;
   std::vector<float> logits(count);
   std::vector<int> labels(rows);
   for (std::size_t row = 0; row < rows; ++row) {
-    labels[row] = (13 + row * 17) % kClassCount;
-    for (int col = 0; col < kClassCount; ++col) {
-      const auto i = row * kClassCount + col;
+    labels[row] = (13 + row * 17) % class_count_constant;
+    for (int col = 0; col < class_count_constant; ++col) {
+      const auto i = row * class_count_constant + col;
       logits[i] = (row % 2 == 0 ? 1000.0f : -1000.0f) + std::cos(i * 0.31f);
     }
   }
@@ -78,15 +78,15 @@ void SoftmaxCase(std::size_t rows, CudaStream stream) {
   const auto probabilities = AllocateDevice<float>(count);
   const auto mean_loss = AllocateDevice<float>(1);
   const auto dx = AllocateDevice<float>(count);
-  const auto forward_ms = Measure(stream, kRepeats, [&] {
+  const auto forward_ms = Measure(stream, repeats_constant, [&] {
     SoftmaxCrossEntropyForward(x.get(), targets.get(), rows,
                                probabilities.get(), mean_loss.get(), stream);
   });
-  const auto backward_ms = Measure(stream, kRepeats, [&] {
+  const auto backward_ms = Measure(stream, repeats_constant, [&] {
     SoftmaxCrossEntropyBackward(probabilities.get(), targets.get(), rows,
                                 dx.get(), stream);
   });
-  std::cout << "case softmax " << rows << ' ' << kClassCount << '\n';
+  std::cout << "case softmax " << rows << ' ' << class_count_constant << '\n';
   PrintValues("logits", logits);
   PrintValues("labels", labels);
   PrintValues("probabilities", Download(probabilities.get(), count, stream));

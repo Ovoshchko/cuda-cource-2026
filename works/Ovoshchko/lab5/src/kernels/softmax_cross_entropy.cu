@@ -50,12 +50,12 @@ __global__ void SoftmaxCrossEntropyBackwardKernel(const float *probabilities,
                                                   float *logit_gradients) {
   const std::size_t i =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  const std::size_t row = i / kClassCount;
+  const std::size_t row = i / class_count_constant;
   if (row >= batch_size) {
     return;
   }
 
-  const int column = static_cast<int>(i % kClassCount);
+  const int column = static_cast<int>(i % class_count_constant);
   const float target = column == labels[row] ? 1.0f : 0.0f;
   logit_gradients[i] =
       (probabilities[i] - target) / static_cast<float>(batch_size);
@@ -73,10 +73,11 @@ void SoftmaxCrossEntropyForward(const float *logits, const int *labels,
   cudaStream_t raw_stream = static_cast<cudaStream_t>(stream);
   cudaMemsetAsync(mean_loss, 0, sizeof(float), raw_stream);
 
-  const auto blocks = BlocksFor(batch_size, kSoftmaxThreads);
+  const auto blocks = BlocksFor(batch_size, softmax_threads_constant);
 
-  SoftmaxForward<<<blocks, kSoftmaxThreads, 0, raw_stream>>>(
-      logits, labels, batch_size, probabilities, mean_loss, kClassCount);
+  SoftmaxForward<<<blocks, softmax_threads_constant, 0, raw_stream>>>(
+      logits, labels, batch_size, probabilities, mean_loss,
+      class_count_constant);
 }
 
 void SoftmaxCrossEntropyBackward(const float *probabilities, const int *labels,
@@ -86,10 +87,11 @@ void SoftmaxCrossEntropyBackward(const float *probabilities, const int *labels,
     return;
   }
 
-  const std::size_t count = batch_size * kClassCount;
-  const auto blocks = BlocksFor(count, kSoftmaxThreads);
-  SoftmaxCrossEntropyBackwardKernel<<<blocks, kSoftmaxThreads, 0, stream>>>(
-      probabilities, labels, batch_size, logit_gradients);
+  const std::size_t count = batch_size * class_count_constant;
+  const auto blocks = BlocksFor(count, softmax_threads_constant);
+  SoftmaxCrossEntropyBackwardKernel<<<blocks, softmax_threads_constant, 0,
+                                      stream>>>(probabilities, labels,
+                                                batch_size, logit_gradients);
 }
 
 }  // namespace lab5

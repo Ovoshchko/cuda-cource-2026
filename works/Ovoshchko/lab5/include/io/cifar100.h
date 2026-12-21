@@ -11,7 +11,7 @@
 namespace lab5 {
 
 struct CifarSample {
-  std::array<std::uint8_t, kImageElements> pixels;
+  std::array<std::uint8_t, image_elements_constant> pixels;
   int label;
 };
 

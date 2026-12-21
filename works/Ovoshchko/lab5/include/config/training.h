@@ -7,21 +7,21 @@
 
 namespace lab5 {
 
-inline constexpr std::uint32_t kDefaultSeed = 42;
-inline constexpr float kDefaultMomentum = 0.0f;
-inline constexpr float kDefaultWeightDecay = 0.0f;
-inline constexpr std::size_t kValidationDivisor = 10;
-static_assert(kValidationDivisor > 1);
+inline constexpr std::uint32_t default_seed_constant = 42;
+inline constexpr float default_momentum_constant = 0.0f;
+inline constexpr float default_weight_decay_constant = 0.0f;
+inline constexpr std::size_t validation_divisor_constant = 10;
+static_assert(validation_divisor_constant > 1);
 
 enum class HostStaging { kPinned, kPageable };
 
 struct TrainingOptions {
   std::size_t epochs = 10;
   std::size_t batch_size = 32;
-  std::uint32_t seed = kDefaultSeed;
+  std::uint32_t seed = default_seed_constant;
   float learning_rate = 0.01f;
-  float momentum = kDefaultMomentum;
-  float weight_decay = kDefaultWeightDecay;
+  float momentum = default_momentum_constant;
+  float weight_decay = default_weight_decay_constant;
   std::optional<std::size_t> lr_drop_after;
   std::optional<float> lr_after_drop;
   std::optional<float> cosine_min_lr;

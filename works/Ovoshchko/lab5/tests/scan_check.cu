@@ -56,21 +56,21 @@ std::vector<int> RandomMask(std::size_t size) {
 }
 
 void BenchmarkScan(const std::vector<int> &mask, CudaStream stream) {
-  constexpr int kRepeats = 20;
+  constexpr int repeats_constant = 20;
   const auto gpu_mask = Upload(mask, stream);
   const auto offsets = AllocateDevice<std::size_t>(mask.size());
   const auto indices = AllocateDevice<std::size_t>(mask.size());
-  const auto scan_ms = Measure(stream, kRepeats, [&] {
+  const auto scan_ms = Measure(stream, repeats_constant, [&] {
     ExclusiveScan(gpu_mask.get(), mask.size(), offsets.get(), stream);
   });
-  const auto scatter_ms = Measure(stream, kRepeats, [&] {
+  const auto scatter_ms = Measure(stream, repeats_constant, [&] {
     ScatterErrors(gpu_mask.get(), offsets.get(), mask.size(), indices.get(),
                   stream);
   });
-  const auto compact_ms = Measure(stream, kRepeats, [&] {
+  const auto compact_ms = Measure(stream, repeats_constant, [&] {
     CompactErrors(gpu_mask.get(), mask.size(), stream);
   });
-  std::cout << "benchmark n=" << mask.size() << " repeats=" << kRepeats
+  std::cout << "benchmark n=" << mask.size() << " repeats=" << repeats_constant
             << " scan_ms=" << scan_ms << " scatter_ms=" << scatter_ms
             << " compact_ms=" << compact_ms << '\n';
 }

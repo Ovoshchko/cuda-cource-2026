@@ -89,8 +89,8 @@ __global__ void LayerNormForwardKernel(
     const float *__restrict__ beta, std::size_t rows, std::size_t features,
     float epsilon, float *__restrict__ output, float *__restrict__ mean,
     float *__restrict__ inverse_stddev) {
-  const std::size_t first_col = kGroupSize * threadIdx.x;
-  const std::size_t group_stride = kGroupSize * blockDim.x;
+  const std::size_t first_col = group_size_constant * threadIdx.x;
+  const std::size_t group_stride = group_size_constant * blockDim.x;
 
   for (std::size_t row = blockIdx.x; row < rows; row += gridDim.x) {
     const float *row_input = input + row * features;
@@ -98,9 +98,9 @@ __global__ void LayerNormForwardKernel(
     WelfordState local{};
 
     std::size_t col = first_col;
-    for (; col + kGroupSize <= features; col += group_stride) {
+    for (; col + group_size_constant <= features; col += group_stride) {
 #pragma unroll
-      for (std::size_t k = 0; k < kGroupSize; ++k) {
+      for (std::size_t k = 0; k < group_size_constant; ++k) {
         WelfordUpdate(local, row_input[col + k]);
       }
     }
@@ -130,17 +130,17 @@ __global__ void LayerNormPartialParameterGradientsKernel(
     const float *input, const float *output_gradients, const float *mean,
     const float *inverse_stddev, std::size_t rows, std::size_t features,
     float *partial_gamma_gradients, float *partial_beta_gradients) {
-  __shared__ float gamma_sums[kRowTile][kFeatureTile];
-  __shared__ float beta_sums[kRowTile][kFeatureTile];
+  __shared__ float gamma_sums[row_tile_constant][feature_tile_constant];
+  __shared__ float beta_sums[row_tile_constant][feature_tile_constant];
   const unsigned int x = threadIdx.x;
   const unsigned int y = threadIdx.y;
-  const std::size_t col = std::size_t{blockIdx.x} * kFeatureTile + x;
+  const std::size_t col = std::size_t{blockIdx.x} * feature_tile_constant + x;
 
   float gamma_sum = 0.0f;
   float beta_sum = 0.0f;
   if (col < features) {
-    for (std::size_t row = std::size_t{blockIdx.y} * kRowTile + y; row < rows;
-         row += std::size_t{gridDim.y} * kRowTile) {
+    for (std::size_t row = std::size_t{blockIdx.y} * row_tile_constant + y;
+         row < rows; row += std::size_t{gridDim.y} * row_tile_constant) {
       const auto i = row * features + col;
       const float dy = output_gradients[i];
       gamma_sum += dy * ((input[i] - mean[row]) * inverse_stddev[row]);
@@ -152,7 +152,7 @@ __global__ void LayerNormPartialParameterGradientsKernel(
   __syncthreads();
 
   if (y == 0 && col < features) {
-    for (unsigned int part = 1; part < kRowTile; ++part) {
+    for (unsigned int part = 1; part < row_tile_constant; ++part) {
       gamma_sum += gamma_sums[part][x];
       beta_sum += beta_sums[part][x];
     }
@@ -186,12 +186,13 @@ __device__ void ReduceGradientMeans(float sum_g, float sum_g_xhat,
                                     std::size_t features, float &mean_g,
                                     float &mean_g_xhat) {
   const unsigned int t = threadIdx.x;
-  __shared__ float block_g[kBackwardThreads];
-  __shared__ float block_g_xhat[kBackwardThreads];
+  __shared__ float block_g[backward_threads_constant];
+  __shared__ float block_g_xhat[backward_threads_constant];
   block_g[t] = sum_g;
   block_g_xhat[t] = sum_g_xhat;
   __syncthreads();
-  for (unsigned int stride = kBackwardThreads / 2; stride > 0; stride /= 2) {
+  for (unsigned int stride = backward_threads_constant / 2; stride > 0;
+       stride /= 2) {
     if (t < stride) {
       block_g[t] += block_g[t + stride];
       block_g_xhat[t] += block_g_xhat[t + stride];
@@ -287,7 +288,8 @@ void LayerNormForward(const float *input, const float *gamma, const float *beta,
   }
 
   const int threads = ForwardThreads(features);
-  const auto blocks = rows < kMaxForwardBlocks ? rows : kMaxForwardBlocks;
+  const auto blocks =
+      rows < max_forward_blocks_constant ? rows : max_forward_blocks_constant;
 
   LayerNormForwardKernel<<<blocks, threads, 0,
                            static_cast<cudaStream_t>(stream)>>>(
@@ -296,8 +298,8 @@ void LayerNormForward(const float *input, const float *gamma, const float *beta,
 }
 
 std::size_t LayerNormWorkspaceBytes(std::size_t rows, std::size_t features) {
-  const auto tiles = BlocksFor(rows, kRowTile);
-  const auto parts = tiles < kMaxParts ? tiles : kMaxParts;
+  const auto tiles = BlocksFor(rows, row_tile_constant);
+  const auto parts = tiles < max_parts_constant ? tiles : max_parts_constant;
   return 2 * parts * features * sizeof(float);
 }
 
@@ -312,8 +314,9 @@ void LayerNormBackward(const float *input, const float *gamma,
     return;
   }
 
-  const auto row_tiles = BlocksFor(rows, kRowTile);
-  const auto parts = row_tiles < kMaxParts ? row_tiles : kMaxParts;
+  const auto row_tiles = BlocksFor(rows, row_tile_constant);
+  const auto parts =
+      row_tiles < max_parts_constant ? row_tiles : max_parts_constant;
   const auto required = LayerNormWorkspaceBytes(rows, features);
 #ifdef LAB5_BASELINE_ALLOCATIONS
   workspace = nullptr;
@@ -327,24 +330,26 @@ void LayerNormBackward(const float *input, const float *gamma,
       reuse ? partial_gamma + parts * features : beta_buffer.get();
 
   if (rows != 0) {
-    const dim3 blocks(BlocksFor(features, kFeatureTile), parts);
-    const dim3 threads(kFeatureTile, kRowTile);
+    const dim3 blocks(BlocksFor(features, feature_tile_constant), parts);
+    const dim3 threads(feature_tile_constant, row_tile_constant);
     LayerNormPartialParameterGradientsKernel<<<blocks, threads, 0, stream>>>(
         input, output_gradients, mean, inverse_stddev, rows, features,
         partial_gamma, partial_beta);
     CheckCuda(cudaGetLastError(), "LayerNormPartialParameterGradientsKernel");
   }
 
-  LayerNormParameterGradientsKernel<<<BlocksFor(features, kBackwardThreads),
-                                      kBackwardThreads, 0, stream>>>(
+  LayerNormParameterGradientsKernel<<<BlocksFor(features,
+                                                backward_threads_constant),
+                                      backward_threads_constant, 0, stream>>>(
       partial_gamma, partial_beta, parts, features, gamma_gradients,
       beta_gradients);
   CheckCuda(cudaGetLastError(), "LayerNormParameterGradientsKernel");
 
   if (rows != 0) {
-    LayerNormInputGradientsKernel<<<rows, kBackwardThreads, 0, stream>>>(
-        input, gamma, output_gradients, mean, inverse_stddev, rows, features,
-        input_gradients);
+    LayerNormInputGradientsKernel<<<rows, backward_threads_constant, 0,
+                                    stream>>>(input, gamma, output_gradients,
+                                              mean, inverse_stddev, rows,
+                                              features, input_gradients);
     CheckCuda(cudaGetLastError(), "LayerNormInputGradientsKernel");
   }
 }

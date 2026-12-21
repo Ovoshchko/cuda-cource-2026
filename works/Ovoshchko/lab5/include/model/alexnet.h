@@ -20,10 +20,10 @@ struct ActivationSnapshot {
 class AlexNet {
  public:
   explicit AlexNet(std::size_t max_batch_size,
-                   std::uint32_t seed = kDefaultSeed,
+                   std::uint32_t seed = default_seed_constant,
                    CudaStream stream = nullptr,
-                   float momentum = kDefaultMomentum,
-                   float weight_decay = kDefaultWeightDecay,
+                   float momentum = default_momentum_constant,
+                   float weight_decay = default_weight_decay_constant,
                    bool autotune = false);
   ~AlexNet();
 

@@ -8,7 +8,7 @@ namespace {
 
 __global__ void PreprocessKernel(const RawImage *input, float *output,
                                  float3 mean, float3 stddev) {
-  constexpr int side = kImageSize;
+  constexpr int side = image_size_constant;
   const auto &image = input[blockIdx.x];
   const int c = blockIdx.y;
   const auto t = image.transform;
@@ -19,10 +19,10 @@ __global__ void PreprocessKernel(const RawImage *input, float *output,
     const int y = i / side + t.dy;
     const float value =
         x >= 0 && x < side && y >= 0 && y < side
-            ? image.pixels[(c * side + y) * side + x] / kMaxPixelValue
+            ? image.pixels[(c * side + y) * side + x] / max_pixel_value_constant
             : 0.0f;
-    output[std::size_t{blockIdx.x} * kImageElements + c * side * side + i] =
-        (value - mu) / sigma;
+    output[std::size_t{blockIdx.x} * image_elements_constant + c * side * side +
+           i] = (value - mu) / sigma;
   }
 }
 
@@ -33,13 +33,15 @@ void PreprocessImages(const RawImage *input, float *output, std::size_t count,
   if (!count) {
     return;
   }
-  const auto mean = normalized ? make_float3(kChannelMean[0], kChannelMean[1],
-                                             kChannelMean[2])
+  const auto mean = normalized ? make_float3(channel_mean_constant[0],
+                                             channel_mean_constant[1],
+                                             channel_mean_constant[2])
                                : make_float3(0, 0, 0);
   const auto stddev =
-      normalized ? make_float3(kChannelStd[0], kChannelStd[1], kChannelStd[2])
+      normalized ? make_float3(channel_std_constant[0], channel_std_constant[1],
+                               channel_std_constant[2])
                  : make_float3(1, 1, 1);
-  PreprocessKernel<<<dim3(count, kImageChannels), 256, 0, stream>>>(
+  PreprocessKernel<<<dim3(count, image_channels_constant), 256, 0, stream>>>(
       input, output, mean, stddev);
   CheckCuda(cudaGetLastError(), "PreprocessKernel");
 }

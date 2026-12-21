@@ -18,8 +18,8 @@ double Evaluation::Accuracy() const {
 void AccumulateEvaluation(const float *logits, const int *labels,
                           std::size_t count, Evaluation &result) {
   for (std::size_t row = 0; row < count; ++row) {
-    const float *begin = logits + row * kClassCount;
-    const float *end = begin + kClassCount;
+    const float *begin = logits + row * class_count_constant;
+    const float *end = begin + class_count_constant;
     if (!std::all_of(begin, end,
                      [](float value) { return std::isfinite(value); })) {
       throw std::runtime_error("Evaluation logits must be finite");

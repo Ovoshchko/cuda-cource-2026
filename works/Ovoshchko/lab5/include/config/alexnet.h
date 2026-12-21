@@ -12,7 +12,7 @@ struct ConvSpec {
   bool max_pool;
 };
 
-inline constexpr std::array<ConvSpec, 5> kConvSpecs{{
+inline constexpr std::array<ConvSpec, 5> conv_specs_constant{{
     {64, 3, 1, true},
     {192, 5, 2, true},
     {384, 3, 1, false},
@@ -20,13 +20,14 @@ inline constexpr std::array<ConvSpec, 5> kConvSpecs{{
     {256, 3, 1, true},
 }};
 
-inline constexpr int kAutotuneRepeats = 5;
-inline constexpr int kPoolSize = 2;
-inline constexpr int kHidden1 = 512;
-inline constexpr int kHidden2 = 256;
-inline constexpr float kNormEpsilon = 1e-5f;
-inline constexpr std::size_t kWorkspaceBytes = 32 * 1024 * 1024;
+inline constexpr int autotune_repeats_constant = 5;
+inline constexpr int pool_size_constant = 2;
+inline constexpr int hidden1_constant = 512;
+inline constexpr int hidden2_constant = 256;
+inline constexpr float norm_epsilon_constant = 1e-5f;
+inline constexpr std::size_t workspace_bytes_constant = 32 * 1024 * 1024;
 
-static_assert(kPoolSize > 0 && kHidden1 > 0 && kHidden2 > 0);
+static_assert(pool_size_constant > 0 && hidden1_constant > 0 &&
+              hidden2_constant > 0);
 
 }  // namespace lab5

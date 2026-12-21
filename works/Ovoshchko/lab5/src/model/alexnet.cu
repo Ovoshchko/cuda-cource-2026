@@ -23,8 +23,8 @@
 namespace lab5 {
 namespace {
 
-constexpr float kOne = 1.0f;
-constexpr float kZero = 0.0f;
+constexpr float one_constant = 1.0f;
+constexpr float zero_constant = 0.0f;
 
 void CheckCudnn(cudnnStatus_t status, const char *operation) {
   if (status != CUDNN_STATUS_SUCCESS) {
@@ -137,7 +137,7 @@ Perf SelectAlgorithm(const std::array<Perf, Capacity> &results, int count,
     for (int i = 0; i < count; ++i) {
       const auto &candidate = results[i];
       if (candidate.status != CUDNN_STATUS_SUCCESS ||
-          candidate.memory > kWorkspaceBytes ||
+          candidate.memory > workspace_bytes_constant ||
           candidate.mathType == CUDNN_TENSOR_OP_MATH_ALLOW_CONVERSION) {
         continue;
       }
@@ -149,7 +149,7 @@ Perf SelectAlgorithm(const std::array<Perf, Capacity> &results, int count,
       }
       CheckCudnn(status, "warm up convolution");
       start.Record(stream);
-      for (int trial = 0; trial < kAutotuneRepeats; ++trial) {
+      for (int trial = 0; trial < autotune_repeats_constant; ++trial) {
         CheckCudnn(run(candidate), "benchmark convolution");
       }
       stop.Record(stream);
@@ -170,7 +170,7 @@ Perf SelectAlgorithm(const std::array<Perf, Capacity> &results, int count,
   }
   for (int i = 0; i < count; ++i) {
     if (results[i].status == CUDNN_STATUS_SUCCESS &&
-        results[i].memory <= kWorkspaceBytes) {
+        results[i].memory <= workspace_bytes_constant) {
       return results[i];
     }
   }
@@ -236,7 +236,8 @@ struct ConvStage {
                        "create pool output");
       CheckCudnn(cudnnSetPooling2dDescriptor(
                      pool_desc.get(), CUDNN_POOLING_MAX, CUDNN_PROPAGATE_NAN,
-                     kPoolSize, kPoolSize, 0, 0, kPoolSize, kPoolSize),
+                     pool_size_constant, pool_size_constant, 0, 0,
+                     pool_size_constant, pool_size_constant),
                  "cudnnSetPooling2dDescriptor");
       pool_output = AllocateDevice<float>(max_batch * output_shape.Elements());
     }
@@ -262,14 +263,14 @@ struct ConvStage {
             handle, filter_desc.get(), conv_desc.get(), convolution_desc.get(),
             input_desc.get(), data.size(), &count, data.data()),
         "cudnnGetConvolutionBackwardDataAlgorithm_v7");
-    return SelectAlgorithm(data, count, tune, stream, convolution_desc.get(),
-                           [&](const auto &algo) {
-                             return cudnnConvolutionBackwardData(
-                                 handle, &kOne, filter_desc.get(), weights,
-                                 conv_desc.get(), dy, convolution_desc.get(),
-                                 algo.algo, workspace, algo.memory, &kZero,
-                                 input_desc.get(), x);
-                           });
+    return SelectAlgorithm(
+        data, count, tune, stream, convolution_desc.get(),
+        [&](const auto &algo) {
+          return cudnnConvolutionBackwardData(
+              handle, &one_constant, filter_desc.get(), weights,
+              conv_desc.get(), dy, convolution_desc.get(), algo.algo, workspace,
+              algo.memory, &zero_constant, input_desc.get(), x);
+        });
   }
 
   ConvAlgorithm FindAlgorithms(cudnnHandle_t handle, bool need_input_gradient,
@@ -295,9 +296,9 @@ struct ConvStage {
         forward, count, tune, stream, convolution_desc.get(),
         [&](const auto &algo) {
           return cudnnConvolutionForward(
-              handle, &kOne, input_desc.get(), x, filter_desc.get(), weights,
-              convolution_desc.get(), algo.algo, workspace, algo.memory, &kZero,
-              conv_desc.get(), dy);
+              handle, &one_constant, input_desc.get(), x, filter_desc.get(),
+              weights, convolution_desc.get(), algo.algo, workspace,
+              algo.memory, &zero_constant, conv_desc.get(), dy);
         });
 
     CheckCudnn(
@@ -309,9 +310,9 @@ struct ConvStage {
         filter, count, tune, stream, convolution_desc.get(),
         [&](const auto &algo) {
           return cudnnConvolutionBackwardFilter(
-              handle, &kOne, input_desc.get(), x, conv_desc.get(), dy,
-              convolution_desc.get(), algo.algo, workspace, algo.memory, &kZero,
-              filter_desc.get(), dw);
+              handle, &one_constant, input_desc.get(), x, conv_desc.get(), dy,
+              convolution_desc.get(), algo.algo, workspace, algo.memory,
+              &zero_constant, filter_desc.get(), dw);
         });
 
     if (need_input_gradient) {
@@ -331,12 +332,13 @@ struct LinearStage {
   DeviceBuffer<float> output{nullptr, cudaFree};
 };
 
-std::array<ConvStage, kConvSpecs.size()> MakeConvStages() {
-  std::array<ConvStage, kConvSpecs.size()> stages{};
-  TensorShape input{kImageChannels, kImageSize, kImageSize};
+std::array<ConvStage, conv_specs_constant.size()> MakeConvStages() {
+  std::array<ConvStage, conv_specs_constant.size()> stages{};
+  TensorShape input{image_channels_constant, image_size_constant,
+                    image_size_constant};
   for (std::size_t i = 0; i < stages.size(); ++i) {
     auto &stage = stages[i];
-    stage.spec = kConvSpecs[i];
+    stage.spec = conv_specs_constant[i];
     stage.input_shape = input;
     stage.conv_shape = {
         stage.spec.output_channels,
@@ -345,8 +347,8 @@ std::array<ConvStage, kConvSpecs.size()> MakeConvStages() {
     };
     stage.output_shape = stage.conv_shape;
     if (stage.spec.max_pool) {
-      stage.output_shape.height /= kPoolSize;
-      stage.output_shape.width /= kPoolSize;
+      stage.output_shape.height /= pool_size_constant;
+      stage.output_shape.width /= pool_size_constant;
     }
     stage.weights_index = 2 * i;
     stage.bias_index = 2 * i + 1;
@@ -420,7 +422,7 @@ struct AlexNet::Impl {
 
     grad_a = AllocateDevice<float>(capacity * max_elements);
     grad_b = AllocateDevice<float>(capacity * max_elements);
-    workspace = AllocateDevice<unsigned char>(kWorkspaceBytes);
+    workspace = AllocateDevice<unsigned char>(workspace_bytes_constant);
     SetBatch(max_batch);
   }
 
@@ -434,7 +436,7 @@ struct AlexNet::Impl {
   }
 
   std::size_t MaxActivationElements() const {
-    std::size_t max_elements = kImageElements;
+    std::size_t max_elements = image_elements_constant;
     for (const auto &stage : conv_stages) {
       max_elements = std::max(max_elements, stage.conv_shape.Elements());
     }
@@ -484,7 +486,7 @@ struct AlexNet::Impl {
 
     auto found = convolution_algorithms.find(batch);
     if (found == convolution_algorithms.end()) {
-      std::array<ConvAlgorithm, kConvSpecs.size()> plans;
+      std::array<ConvAlgorithm, conv_specs_constant.size()> plans;
       for (std::size_t i = 0; i < conv_stages.size(); ++i) {
         auto &stage = conv_stages[i];
         auto &weights = parameters[stage.weights_index];
@@ -514,28 +516,30 @@ struct AlexNet::Impl {
     CheckCudnn(cudnnSetConvolutionMathType(stage.convolution_desc.get(),
                                            algorithm.mathType),
                "set forward convolution math type");
-    CheckCudnn(
-        cudnnConvolutionForward(cudnn.get(), &kOne, stage.input_desc.get(),
-                                input, stage.filter_desc.get(),
-                                parameters[stage.weights_index].values.get(),
-                                stage.convolution_desc.get(), algorithm.algo,
-                                workspace.get(), algorithm.memory, &kZero,
-                                stage.conv_desc.get(), stage.relu_output.get()),
-        "cudnnConvolutionForward");
+    CheckCudnn(cudnnConvolutionForward(
+                   cudnn.get(), &one_constant, stage.input_desc.get(), input,
+                   stage.filter_desc.get(),
+                   parameters[stage.weights_index].values.get(),
+                   stage.convolution_desc.get(), algorithm.algo,
+                   workspace.get(), algorithm.memory, &zero_constant,
+                   stage.conv_desc.get(), stage.relu_output.get()),
+               "cudnnConvolutionForward");
 
     const auto count = batch * stage.conv_shape.Elements();
-    AddBiasRelu<<<BlocksFor(count, kModelThreads), kModelThreads, 0, stream>>>(
+    AddBiasRelu<<<BlocksFor(count, model_threads_constant),
+                  model_threads_constant, 0, stream>>>(
         stage.relu_output.get(), parameters[stage.bias_index].values.get(),
         count, stage.conv_shape.channels,
         stage.conv_shape.height * stage.conv_shape.width, true,
         stage.relu_output.get());
     CheckCuda(cudaGetLastError(), "conv bias and ReLU");
     if (stage.spec.max_pool) {
-      CheckCudnn(cudnnPoolingForward(
-                     cudnn.get(), stage.pool_desc.get(), &kOne,
-                     stage.conv_desc.get(), stage.relu_output.get(), &kZero,
-                     stage.pool_output_desc.get(), stage.pool_output.get()),
-                 "cudnnPoolingForward");
+      CheckCudnn(
+          cudnnPoolingForward(cudnn.get(), stage.pool_desc.get(), &one_constant,
+                              stage.conv_desc.get(), stage.relu_output.get(),
+                              &zero_constant, stage.pool_output_desc.get(),
+                              stage.pool_output.get()),
+          "cudnnPoolingForward");
     }
   }
 
@@ -546,11 +550,12 @@ struct AlexNet::Impl {
     const int out = stage.output_features;
     CheckCublas(
         cublasSgemm(cublas.get(), CUBLAS_OP_T, CUBLAS_OP_N, out, batch, in,
-                    &kOne, parameters[stage.weights_index].values.get(), in,
-                    input, in, &kZero, stage.output.get(), out),
+                    &one_constant, parameters[stage.weights_index].values.get(),
+                    in, input, in, &zero_constant, stage.output.get(), out),
         "linear forward GEMM");
     const auto count = static_cast<std::size_t>(batch) * out;
-    AddBiasRelu<<<BlocksFor(count, kModelThreads), kModelThreads, 0, stream>>>(
+    AddBiasRelu<<<BlocksFor(count, model_threads_constant),
+                  model_threads_constant, 0, stream>>>(
         stage.output.get(), parameters[stage.bias_index].values.get(), count,
         out, 1, relu, stage.output.get());
     CheckCuda(cudaGetLastError(), "linear bias and activation");
@@ -562,15 +567,15 @@ struct AlexNet::Impl {
     const int out = stage.output_features;
     auto &weights = parameters[stage.weights_index];
     CheckCublas(cublasSgemm(cublas.get(), CUBLAS_OP_N, CUBLAS_OP_T, in, out,
-                            batch, &kOne, stage.input, in, gradient, out,
-                            &kZero, weights.gradients.get(), in),
+                            batch, &one_constant, stage.input, in, gradient,
+                            out, &zero_constant, weights.gradients.get(), in),
                 "linear weight gradient GEMM");
     CheckCublas(cublasSgemm(cublas.get(), CUBLAS_OP_N, CUBLAS_OP_N, in, batch,
-                            out, &kOne, weights.values.get(), in, gradient, out,
-                            &kZero, input_gradient, in),
+                            out, &one_constant, weights.values.get(), in,
+                            gradient, out, &zero_constant, input_gradient, in),
                 "linear input gradient GEMM");
-    LinearBiasBackward<<<BlocksFor(out, kModelThreads), kModelThreads, 0,
-                         stream>>>(
+    LinearBiasBackward<<<BlocksFor(out, model_threads_constant),
+                         model_threads_constant, 0, stream>>>(
         gradient, batch, out, parameters[stage.bias_index].gradients.get());
     CheckCuda(cudaGetLastError(), "linear bias gradient");
   }
@@ -578,23 +583,24 @@ struct AlexNet::Impl {
   void ConvBackward(const ConvStage &stage, float *&gradient, float *&scratch,
                     int batch, bool need_input_gradient) {
     if (stage.spec.max_pool) {
-      CheckCudnn(
-          cudnnPoolingBackward(
-              cudnn.get(), stage.pool_desc.get(), &kOne,
-              stage.pool_output_desc.get(), stage.pool_output.get(),
-              stage.pool_output_desc.get(), gradient, stage.conv_desc.get(),
-              stage.relu_output.get(), &kZero, stage.conv_desc.get(), scratch),
-          "cudnnPoolingBackward");
+      CheckCudnn(cudnnPoolingBackward(
+                     cudnn.get(), stage.pool_desc.get(), &one_constant,
+                     stage.pool_output_desc.get(), stage.pool_output.get(),
+                     stage.pool_output_desc.get(), gradient,
+                     stage.conv_desc.get(), stage.relu_output.get(),
+                     &zero_constant, stage.conv_desc.get(), scratch),
+                 "cudnnPoolingBackward");
       std::swap(gradient, scratch);
     }
 
     const auto count = batch * stage.conv_shape.Elements();
-    ReluBackward<<<BlocksFor(count, kModelThreads), kModelThreads, 0, stream>>>(
-        stage.relu_output.get(), gradient, count);
+    ReluBackward<<<BlocksFor(count, model_threads_constant),
+                   model_threads_constant, 0, stream>>>(stage.relu_output.get(),
+                                                        gradient, count);
     CheckCuda(cudaGetLastError(), "conv ReLU gradient");
     CheckCudnn(cudnnConvolutionBackwardBias(
-                   cudnn.get(), &kOne, stage.conv_desc.get(), gradient, &kZero,
-                   stage.bias_desc.get(),
+                   cudnn.get(), &one_constant, stage.conv_desc.get(), gradient,
+                   &zero_constant, stage.bias_desc.get(),
                    parameters[stage.bias_index].gradients.get()),
                "cudnnConvolutionBackwardBias");
 
@@ -605,23 +611,23 @@ struct AlexNet::Impl {
                "set filter gradient math type");
     CheckCudnn(
         cudnnConvolutionBackwardFilter(
-            cudnn.get(), &kOne, stage.input_desc.get(), stage.input,
+            cudnn.get(), &one_constant, stage.input_desc.get(), stage.input,
             stage.conv_desc.get(), gradient, stage.convolution_desc.get(),
-            filter_algo.algo, workspace.get(), filter_algo.memory, &kZero,
-            stage.filter_desc.get(), weights.gradients.get()),
+            filter_algo.algo, workspace.get(), filter_algo.memory,
+            &zero_constant, stage.filter_desc.get(), weights.gradients.get()),
         "cudnnConvolutionBackwardFilter");
     if (need_input_gradient) {
       const auto &data_algo = stage.algorithms.data;
       CheckCudnn(cudnnSetConvolutionMathType(stage.convolution_desc.get(),
                                              data_algo.mathType),
                  "set input gradient math type");
-      CheckCudnn(
-          cudnnConvolutionBackwardData(
-              cudnn.get(), &kOne, stage.filter_desc.get(), weights.values.get(),
-              stage.conv_desc.get(), gradient, stage.convolution_desc.get(),
-              data_algo.algo, workspace.get(), data_algo.memory, &kZero,
-              stage.input_desc.get(), scratch),
-          "cudnnConvolutionBackwardData");
+      CheckCudnn(cudnnConvolutionBackwardData(
+                     cudnn.get(), &one_constant, stage.filter_desc.get(),
+                     weights.values.get(), stage.conv_desc.get(), gradient,
+                     stage.convolution_desc.get(), data_algo.algo,
+                     workspace.get(), data_algo.memory, &zero_constant,
+                     stage.input_desc.get(), scratch),
+                 "cudnnConvolutionBackwardData");
       std::swap(gradient, scratch);
     }
   }
@@ -661,10 +667,13 @@ struct AlexNet::Impl {
   int descriptor_batch = 0;
   int last_batch = 0;
   bool has_gradients = false;
-  std::array<ConvStage, kConvSpecs.size()> conv_stages = MakeConvStages();
+  std::array<ConvStage, conv_specs_constant.size()> conv_stages =
+      MakeConvStages();
   std::array<LinearStage, 3> linear_stages{
-      {{0, kHidden1}, {kHidden1, kHidden2}, {kHidden2, kClassCount}}};
-  std::map<int, std::array<ConvAlgorithm, kConvSpecs.size()>>
+      {{0, hidden1_constant},
+       {hidden1_constant, hidden2_constant},
+       {hidden2_constant, class_count_constant}}};
+  std::map<int, std::array<ConvAlgorithm, conv_specs_constant.size()>>
       convolution_algorithms;
   std::size_t gamma_index = 0;
   std::size_t norm_beta_index = 0;
@@ -720,12 +729,13 @@ const float *AlexNet::Forward(const float *images, std::size_t batch_size) {
   LayerNormForward(
       fc1.output.get(), model.parameters[model.gamma_index].values.get(),
       model.parameters[model.norm_beta_index].values.get(), batch_size,
-      fc1.output_features, kNormEpsilon, model.norm_output.get(),
+      fc1.output_features, norm_epsilon_constant, model.norm_output.get(),
       model.norm_mean.get(), model.norm_inv_std.get(), model.stream);
   CheckCuda(cudaGetLastError(), "LayerNorm forward");
   const auto norm_count = batch_size * fc1.output_features;
-  ReluForward<<<BlocksFor(norm_count, kModelThreads), kModelThreads, 0,
-                model.stream>>>(model.norm_output.get(), norm_count);
+  ReluForward<<<BlocksFor(norm_count, model_threads_constant),
+                model_threads_constant, 0, model.stream>>>(
+      model.norm_output.get(), norm_count);
   CheckCuda(cudaGetLastError(), "LayerNorm ReLU");
 
   model.LinearForward(fc2, model.norm_output.get(), batch, true);
@@ -758,14 +768,16 @@ void AlexNet::Backward(const float *logit_gradients) {
 
   model.LinearBackward(fc3, logit_gradients, gradient, batch);
   const auto fc2_count = static_cast<std::size_t>(batch) * fc2.output_features;
-  ReluBackward<<<BlocksFor(fc2_count, kModelThreads), kModelThreads, 0,
-                 model.stream>>>(fc2.output.get(), gradient, fc2_count);
+  ReluBackward<<<BlocksFor(fc2_count, model_threads_constant),
+                 model_threads_constant, 0, model.stream>>>(
+      fc2.output.get(), gradient, fc2_count);
   CheckCuda(cudaGetLastError(), "Linear 2 ReLU gradient");
   model.LinearBackward(fc2, gradient, scratch, batch);
 
   const auto fc1_count = static_cast<std::size_t>(batch) * fc1.output_features;
-  ReluBackward<<<BlocksFor(fc1_count, kModelThreads), kModelThreads, 0,
-                 model.stream>>>(model.norm_output.get(), scratch, fc1_count);
+  ReluBackward<<<BlocksFor(fc1_count, model_threads_constant),
+                 model_threads_constant, 0, model.stream>>>(
+      model.norm_output.get(), scratch, fc1_count);
   CheckCuda(cudaGetLastError(), "LayerNorm ReLU gradient");
   auto &gamma = model.parameters[model.gamma_index];
   auto &norm_beta = model.parameters[model.norm_beta_index];
@@ -773,7 +785,7 @@ void AlexNet::Backward(const float *logit_gradients) {
                     model.norm_mean.get(), model.norm_inv_std.get(), batch,
                     fc1.output_features, gradient, gamma.gradients.get(),
                     norm_beta.gradients.get(), model.stream,
-                    model.workspace.get(), kWorkspaceBytes);
+                    model.workspace.get(), workspace_bytes_constant);
   model.LinearBackward(fc1, gradient, scratch, batch);
   std::swap(gradient, scratch);
 
@@ -790,8 +802,8 @@ void AlexNet::Step(float learning_rate) {
     throw std::logic_error("AlexNet step requires a backward pass");
   }
   for (auto &parameter : model.parameters) {
-    SgdUpdate<<<BlocksFor(parameter.count, kModelThreads), kModelThreads, 0,
-                model.stream>>>(
+    SgdUpdate<<<BlocksFor(parameter.count, model_threads_constant),
+                model_threads_constant, 0, model.stream>>>(
         parameter.values.get(), parameter.gradients.get(),
         parameter.velocity.get(), parameter.count, learning_rate,
         model.momentum, model.weight_decay);

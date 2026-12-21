@@ -22,11 +22,11 @@ namespace {
 using namespace lab5;
 using namespace lab5::test;
 
-constexpr std::size_t kRows = 2;
-constexpr std::size_t kLogits = kRows * kClassCount;
+constexpr std::size_t rows_constant = 2;
+constexpr std::size_t logits_constant = rows_constant * class_count_constant;
 
 std::vector<float> MakeImages() {
-  std::vector<float> images(kRows * kImageElements);
+  std::vector<float> images(rows_constant * image_elements_constant);
   for (std::size_t i = 0; i < images.size(); ++i) {
     images[i] = 0.5f + 0.45f * std::sin(i * 0.17f);
   }
@@ -45,15 +45,15 @@ struct Probe {
   }
 
   const float *ForwardLoss(AlexNet &model) const {
-    const auto *logits = model.Forward(images.get(), kRows);
-    SoftmaxCrossEntropyForward(logits, labels.get(), kRows, probabilities.get(),
-                               loss.get(), stream);
+    const auto *logits = model.Forward(images.get(), rows_constant);
+    SoftmaxCrossEntropyForward(logits, labels.get(), rows_constant,
+                               probabilities.get(), loss.get(), stream);
     return logits;
   }
 
   void Backward(AlexNet &model) const {
-    SoftmaxCrossEntropyBackward(probabilities.get(), labels.get(), kRows,
-                                dx.get(), stream);
+    SoftmaxCrossEntropyBackward(probabilities.get(), labels.get(),
+                                rows_constant, dx.get(), stream);
     model.Backward(dx.get());
   }
 
@@ -62,9 +62,9 @@ struct Probe {
   const std::vector<int> host_labels{7, 41};
   DeviceBuffer<float> images;
   DeviceBuffer<int> labels;
-  DeviceBuffer<float> probabilities = AllocateDevice<float>(kLogits);
+  DeviceBuffer<float> probabilities = AllocateDevice<float>(logits_constant);
   DeviceBuffer<float> loss = AllocateDevice<float>(1);
-  DeviceBuffer<float> dx = AllocateDevice<float>(kLogits);
+  DeviceBuffer<float> dx = AllocateDevice<float>(logits_constant);
 };
 
 std::vector<std::size_t> SelectProbes(const std::vector<float> &gradients) {
@@ -132,10 +132,11 @@ void WriteSnapshot(AlexNet &model, const Probe &probe, const float *logits,
     throw std::runtime_error("Expected intermediate activations from AlexNet");
   }
   WriteCheckpoint(checkpoint, model.GetParameters());
-  std::cout << "case model " << kRows << ' ' << kClassCount << '\n';
+  std::cout << "case model " << rows_constant << ' ' << class_count_constant
+            << '\n';
   PrintValues("input", probe.host_images);
   PrintValues("labels", probe.host_labels);
-  PrintValues("logits", Download(logits, kLogits, probe.stream));
+  PrintValues("logits", Download(logits, logits_constant, probe.stream));
   PrintValues("loss", Download(probe.loss.get(), 1, probe.stream));
   for (const auto &activation : activations) {
     PrintValues("shape." + activation.name, activation.shape);
@@ -178,7 +179,8 @@ void ExportReference(const std::filesystem::path &directory,
   auto stream = MakeCudaStream();
   AlexNet model(1, seed, stream.get());
   WriteCheckpoint(directory / "initial.ckpt", model.GetParameters());
-  auto split = SplitTrainingData(samples, samples / kValidationDivisor, seed);
+  auto split =
+      SplitTrainingData(samples, samples / validation_divisor_constant, seed);
   std::mt19937 random(seed);
   std::ofstream order;
   order.exceptions(std::ios::failbit | std::ios::badbit);
@@ -202,12 +204,12 @@ void CheckPreprocessing(CudaStream stream) {
   const std::size_t indices[n]{6, 2, 4, 3, 0, 5, 1};
   std::vector<CifarSample> samples(n);
   std::vector<RawImage> raw(n);
-  std::vector<float> expected(n * kImageElements);
+  std::vector<float> expected(n * image_elements_constant);
   int labels[n];
   auto output = AllocateDevice<float>(expected.size());
   for (std::size_t i = 0; i < n; ++i) {
     auto &pixels = samples[indices[i]].pixels;
-    for (int j = 0; j < kImageElements; ++j) {
+    for (int j = 0; j < image_elements_constant; ++j) {
       pixels[j] = (j * 17 + i) % 256;
     }
     std::copy(pixels.begin(), pixels.end(), raw[i].pixels);
@@ -237,7 +239,7 @@ void CheckPreprocessing(CudaStream stream) {
 void CheckModel(const std::filesystem::path &snapshot) {
   auto stream = MakeCudaStream();
   CheckPreprocessing(stream.get());
-  AlexNet model(kRows, kDefaultSeed, stream.get());
+  AlexNet model(rows_constant, default_seed_constant, stream.get());
   Probe probe(stream.get());
   CudaEvent start, forward_end, backward_start, end;
   start.Record(stream.get());
@@ -265,9 +267,10 @@ void FillBenchmarkBatch(std::vector<float> &images, std::vector<int> &labels) {
   const auto batch = labels.size();
   const auto examples = MakeImages();
   for (std::size_t row = 0; row < batch; ++row) {
-    std::copy_n(examples.data() + row % kRows * kImageElements, kImageElements,
-                images.data() + row * kImageElements);
-    labels[row] = row % kRows == 0 ? 7 : 41;
+    std::copy_n(examples.data() + row % rows_constant * image_elements_constant,
+                image_elements_constant,
+                images.data() + row * image_elements_constant);
+    labels[row] = row % rows_constant == 0 ? 7 : 41;
   }
 }
 
@@ -291,43 +294,51 @@ void PrintBenchmark(std::size_t batch, int repeats, int warmup,
             << '\n';
 }
 
+void BenchmarkStep(AlexNet &model, std::size_t batch, const float *images,
+                   const int *labels, float *probabilities, float *loss,
+                   float *gradients, CudaStream stream,
+                   std::array<CudaEvent, kEvents> &events) {
+  events[kStart].Record(stream);
+  const float *logits = model.Forward(images, batch);
+  events[kForward].Record(stream);
+  SoftmaxCrossEntropyForward(logits, labels, batch, probabilities, loss,
+                             stream);
+  events[kLoss].Record(stream);
+  SoftmaxCrossEntropyBackward(probabilities, labels, batch, gradients, stream);
+  events[kLossBackward].Record(stream);
+  model.Backward(gradients);
+  events[kBackward].Record(stream);
+  model.Step(0.01f);
+  events[kStep].Record(stream);
+  events[kStep].Wait();
+}
+
 void BenchmarkModel(std::size_t batch, int repeats) {
-  constexpr int kWarmup = 5;
+  constexpr int warmup_constant = 5;
   if (batch == 0 || repeats <= 0) {
     throw std::invalid_argument(
         "Benchmark requires positive batch size and repeats");
   }
 
   auto stream = MakeCudaStream();
-  AlexNet model(batch, kDefaultSeed, stream.get());
-  std::vector<float> images(batch * kImageElements);
+  AlexNet model(batch, default_seed_constant, stream.get());
+  std::vector<float> images(batch * image_elements_constant);
   std::vector<int> labels(batch);
   FillBenchmarkBatch(images, labels);
   const auto gpu_images = Upload(images, stream.get());
   const auto gpu_labels = Upload(labels, stream.get());
-  auto probabilities = AllocateDevice<float>(batch * kClassCount);
+  auto probabilities = AllocateDevice<float>(batch * class_count_constant);
   auto loss = AllocateDevice<float>(1);
-  auto gradients = AllocateDevice<float>(batch * kClassCount);
+  auto gradients = AllocateDevice<float>(batch * class_count_constant);
 
   std::array<CudaEvent, kEvents> events;
   std::array<double, kEvents> totals{};
   double total_ms = 0.0;
 
-  for (int i = -kWarmup; i < repeats; ++i) {
-    events[kStart].Record(stream.get());
-    const float *logits = model.Forward(gpu_images.get(), batch);
-    events[kForward].Record(stream.get());
-    SoftmaxCrossEntropyForward(logits, gpu_labels.get(), batch,
-                               probabilities.get(), loss.get(), stream.get());
-    events[kLoss].Record(stream.get());
-    SoftmaxCrossEntropyBackward(probabilities.get(), gpu_labels.get(), batch,
-                                gradients.get(), stream.get());
-    events[kLossBackward].Record(stream.get());
-    model.Backward(gradients.get());
-    events[kBackward].Record(stream.get());
-    model.Step(0.01f);
-    events[kStep].Record(stream.get());
-    events[kStep].Wait();
+  for (int i = -warmup_constant; i < repeats; ++i) {
+    BenchmarkStep(model, batch, gpu_images.get(), gpu_labels.get(),
+                  probabilities.get(), loss.get(), gradients.get(),
+                  stream.get(), events);
 
     if (i >= 0) {
       for (std::size_t stage = 1; stage < events.size(); ++stage) {
@@ -338,7 +349,7 @@ void BenchmarkModel(std::size_t batch, int repeats) {
   }
 
   const float final_loss = Download(loss.get(), 1, stream.get()).front();
-  PrintBenchmark(batch, repeats, kWarmup, final_loss, totals, total_ms);
+  PrintBenchmark(batch, repeats, warmup_constant, final_loss, totals, total_ms);
 }
 
 }  // namespace

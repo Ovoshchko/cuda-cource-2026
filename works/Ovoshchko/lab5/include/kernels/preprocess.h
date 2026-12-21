@@ -6,7 +6,7 @@
 namespace lab5 {
 
 struct RawImage {
-  std::uint8_t pixels[kImageElements];
+  std::uint8_t pixels[image_elements_constant];
   ImageTransform transform;
 };
 
