@@ -13,6 +13,7 @@
 #include "cuda_event.h"
 #include "cuda_utils.h"
 #include "io/checkpoint.h"
+#include "io/cifar100.h"
 #include "io/output.h"
 #include "kernels/kernels.h"
 #include "kernels/preprocess.h"

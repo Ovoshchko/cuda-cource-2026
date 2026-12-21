@@ -13,18 +13,36 @@ using namespace lab5::test;
 
 constexpr int repeats_constant = 20;
 
+void FillLayerNormInputs(std::vector<float> &input, std::vector<float> &dy,
+                         std::vector<float> &gamma, std::vector<float> &beta) {
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    input[i] = 2.0f + std::sin(i * 0.21f) + std::cos(i * 0.07f);
+    dy[i] = std::cos(i * 0.13f);
+  }
+  for (std::size_t i = 0; i < gamma.size(); ++i) {
+    gamma[i] = 1.0f + 0.25f * std::sin(i * 0.29f);
+    beta[i] = 0.3f * std::cos(i * 0.51f);
+  }
+}
+
+void PrintLayerNormOutputs(std::size_t rows, std::size_t features,
+                           CudaStream stream, const float *y, const float *mean,
+                           const float *inv, const float *dx, const float *dg,
+                           const float *db) {
+  const auto count = rows * features;
+  PrintValues("output", Download(y, count, stream));
+  PrintValues("mean", Download(mean, rows, stream));
+  PrintValues("inverse_stddev", Download(inv, rows, stream));
+  PrintValues("dx", Download(dx, count, stream));
+  PrintValues("dgamma", Download(dg, features, stream));
+  PrintValues("dbeta", Download(db, features, stream));
+}
+
 void LayerNormCase(std::size_t rows, std::size_t features, CudaStream stream) {
   const auto count = rows * features;
   constexpr float epsilon = 1e-5f;
   std::vector<float> input(count), dy(count), gamma(features), beta(features);
-  for (std::size_t i = 0; i < count; ++i) {
-    input[i] = 2.0f + std::sin(i * 0.21f) + std::cos(i * 0.07f);
-    dy[i] = std::cos(i * 0.13f);
-  }
-  for (std::size_t i = 0; i < features; ++i) {
-    gamma[i] = 1.0f + 0.25f * std::sin(i * 0.29f);
-    beta[i] = 0.3f * std::cos(i * 0.51f);
-  }
+  FillLayerNormInputs(input, dy, gamma, beta);
   const auto x = Upload(input, stream);
   const auto dz = Upload(dy, stream);
   const auto scale = Upload(gamma, stream);
@@ -52,12 +70,8 @@ void LayerNormCase(std::size_t rows, std::size_t features, CudaStream stream) {
   PrintValues("dy", dy);
   PrintValues("gamma", gamma);
   PrintValues("beta", beta);
-  PrintValues("output", Download(y.get(), count, stream));
-  PrintValues("mean", Download(mean.get(), rows, stream));
-  PrintValues("inverse_stddev", Download(inv.get(), rows, stream));
-  PrintValues("dx", Download(dx.get(), count, stream));
-  PrintValues("dgamma", Download(dg.get(), features, stream));
-  PrintValues("dbeta", Download(db.get(), features, stream));
+  PrintLayerNormOutputs(rows, features, stream, y.get(), mean.get(), inv.get(),
+                        dx.get(), dg.get(), db.get());
   std::cout << "timing " << forward_ms << ' ' << backward_ms << '\n';
 }
 
