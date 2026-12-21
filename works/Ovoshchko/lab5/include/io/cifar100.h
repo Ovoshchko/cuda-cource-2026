@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <vector>
 
-#include "config/cifar100.h"
+#include "config/cifar100_constants.h"
 
 namespace lab5 {
 

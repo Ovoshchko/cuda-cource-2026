@@ -1,6 +1,6 @@
 #include <cuda_runtime_api.h>
 
-#include "config/cifar100.h"
+#include "config/cifar100_constants.h"
 #include "config/kernels.h"
 #include "cuda_utils.h"
 #include "kernels/kernels.h"

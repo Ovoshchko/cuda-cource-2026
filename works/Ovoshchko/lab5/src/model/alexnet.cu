@@ -13,7 +13,7 @@
 #include <utility>
 
 #include "config/alexnet.h"
-#include "config/cifar100.h"
+#include "config/cifar100_constants.h"
 #include "config/kernels.h"
 #include "cuda_event.h"
 #include "cuda_utils.h"
