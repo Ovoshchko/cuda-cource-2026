@@ -1,0 +1,113 @@
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+#include "io/cifar100.h"
+#include "kernels/kernels.h"
+#include "test_tools.h"
+
+namespace {
+
+using namespace lab5;
+using namespace lab5::test;
+
+constexpr int kRepeats = 20;
+
+void LayerNormCase(std::size_t rows, std::size_t features, CudaStream stream) {
+  const auto count = rows * features;
+  constexpr float epsilon = 1e-5f;
+  std::vector<float> input(count), dy(count), gamma(features), beta(features);
+  for (std::size_t i = 0; i < count; ++i) {
+    input[i] = 2.0f + std::sin(i * 0.21f) + std::cos(i * 0.07f);
+    dy[i] = std::cos(i * 0.13f);
+  }
+  for (std::size_t i = 0; i < features; ++i) {
+    gamma[i] = 1.0f + 0.25f * std::sin(i * 0.29f);
+    beta[i] = 0.3f * std::cos(i * 0.51f);
+  }
+  const auto x = Upload(input, stream);
+  const auto dz = Upload(dy, stream);
+  const auto scale = Upload(gamma, stream);
+  const auto bias = Upload(beta, stream);
+  const auto y = AllocateDevice<float>(count);
+  const auto mean = AllocateDevice<float>(rows);
+  const auto inv = AllocateDevice<float>(rows);
+  const auto dx = AllocateDevice<float>(count);
+  const auto dg = AllocateDevice<float>(features);
+  const auto db = AllocateDevice<float>(features);
+  const auto forward_ms = Measure(stream, kRepeats, [&] {
+    LayerNormForward(x.get(), scale.get(), bias.get(), rows, features, epsilon,
+                     y.get(), mean.get(), inv.get(), stream);
+  });
+  const auto bytes = LayerNormWorkspaceBytes(rows, features);
+  auto workspace = AllocateDevice<unsigned char>(bytes);
+  const auto backward_ms = Measure(stream, kRepeats, [&] {
+    LayerNormBackward(x.get(), scale.get(), dz.get(), mean.get(), inv.get(),
+                      rows, features, dx.get(), dg.get(), db.get(), stream,
+                      workspace.get(), bytes);
+  });
+  std::cout << "case layernorm " << rows << ' ' << features << ' ' << epsilon
+            << '\n';
+  PrintValues("input", input);
+  PrintValues("dy", dy);
+  PrintValues("gamma", gamma);
+  PrintValues("beta", beta);
+  PrintValues("output", Download(y.get(), count, stream));
+  PrintValues("mean", Download(mean.get(), rows, stream));
+  PrintValues("inverse_stddev", Download(inv.get(), rows, stream));
+  PrintValues("dx", Download(dx.get(), count, stream));
+  PrintValues("dgamma", Download(dg.get(), features, stream));
+  PrintValues("dbeta", Download(db.get(), features, stream));
+  std::cout << "timing " << forward_ms << ' ' << backward_ms << '\n';
+}
+
+void SoftmaxCase(std::size_t rows, CudaStream stream) {
+  const auto count = rows * kClassCount;
+  std::vector<float> logits(count);
+  std::vector<int> labels(rows);
+  for (std::size_t row = 0; row < rows; ++row) {
+    labels[row] = (13 + row * 17) % kClassCount;
+    for (int col = 0; col < kClassCount; ++col) {
+      const auto i = row * kClassCount + col;
+      logits[i] = (row % 2 == 0 ? 1000.0f : -1000.0f) + std::cos(i * 0.31f);
+    }
+  }
+  logits[labels[0]] = -1000.0f;
+  const auto x = Upload(logits, stream);
+  const auto targets = Upload(labels, stream);
+  const auto probabilities = AllocateDevice<float>(count);
+  const auto mean_loss = AllocateDevice<float>(1);
+  const auto dx = AllocateDevice<float>(count);
+  const auto forward_ms = Measure(stream, kRepeats, [&] {
+    SoftmaxCrossEntropyForward(x.get(), targets.get(), rows,
+                               probabilities.get(), mean_loss.get(), stream);
+  });
+  const auto backward_ms = Measure(stream, kRepeats, [&] {
+    SoftmaxCrossEntropyBackward(probabilities.get(), targets.get(), rows,
+                                dx.get(), stream);
+  });
+  std::cout << "case softmax " << rows << ' ' << kClassCount << '\n';
+  PrintValues("logits", logits);
+  PrintValues("labels", labels);
+  PrintValues("probabilities", Download(probabilities.get(), count, stream));
+  PrintValues("loss", Download(mean_loss.get(), 1, stream));
+  PrintValues("dx", Download(dx.get(), count, stream));
+  std::cout << "timing " << forward_ms << ' ' << backward_ms << '\n';
+}
+
+}  // namespace
+
+int main() {
+  try {
+    auto stream = lab5::MakeCudaStream();
+    LayerNormCase(2, 7, stream.get());
+    LayerNormCase(3, 512, stream.get());
+    LayerNormCase(32, 512, stream.get());
+    SoftmaxCase(3, stream.get());
+    SoftmaxCase(257, stream.get());
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
