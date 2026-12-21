@@ -15,7 +15,7 @@ DIAGNOSTICS = {
     "memcheck": r"Invalid __global__ write",
     "racecheck": r"(?:Race reported|hazard).*",
     "initcheck": r"Uninitialized __global__ memory read",
-    "synccheck": r"Divergent thread\(s\) in (?:block|warp)",
+    "synccheck": r"Barrier error detected\.\s+Invalid arguments\b",
 }
 # GNU timeout: таймаут, ошибка запуска или SIGKILL — не диагностика CUDA.
 STOP_CODES = {124, 125, 126, 127, 137}

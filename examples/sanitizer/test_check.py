@@ -20,7 +20,7 @@ DIAGNOSTICS = {
     "memcheck": "Invalid __global__ write of size 4 bytes",
     "racecheck": "Race reported between Write access and Read access to shared memory",
     "initcheck": "Uninitialized __global__ memory read of size 4 bytes",
-    "synccheck": "Divergent thread(s) in block",
+    "synccheck": "Barrier error detected. Invalid arguments",
 }
 COUNTS = {"memcheck": 1024, "racecheck": 64, "initcheck": 256, "synccheck": 64}
 
@@ -79,14 +79,18 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIsNotNone(check.problem("racecheck", "racecheck", True, 99,
                                            text.replace("Thread", "participant")))
 
-    def test_synccheck_accepts_measured_warp_divergence_with_source_and_thread(self):
-        text = ("========= Barrier error detected. Divergent thread(s) in warp.\n"
-                "=========     at Transform(const int *, int *, bool)+0xe0 in example.cu:26\n"
-                "=========     by thread (1,0,0) in block (0,0,0)\n"
-                "========= ERROR SUMMARY: 32 errors\n")
+    def test_synccheck_requires_invalid_mask_diagnostic(self):
+        text = ("========= Barrier error detected. Invalid arguments.\n"
+                "=========     at $__internal_0_$__cuda_sm70_warpsync+0x170 in example.cu:28\n"
+                "=========     by thread (3,0,0) in block (0,0,0)\n"
+                "=========         Device Frame: <unnamed>::Transform(const int *, int *, bool)+0xa0 in example.cu:24\n"
+                "========= ERROR SUMMARY: 4 errors\n")
         self.assertIsNone(check.problem("synccheck", "synccheck", True, 99, text))
-        for code in (0, 124, 137):
-            self.assertIsNotNone(check.problem("synccheck", "synccheck", True, code, text))
+        for bad in (text.replace("Invalid arguments", "Divergent thread(s) in warp"),
+                    text.replace("Invalid arguments", "Divergent thread(s) in block"),
+                    text.replace("Barrier error detected. ", "")):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(check.problem("synccheck", "synccheck", True, 99, bad))
 
     def test_timeout_and_signal_are_not_diagnostics_even_with_report(self):
         for code in (124, 137, -9, -15):

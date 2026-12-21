@@ -1,0 +1,16 @@
+Image: 1920 x 1080
+Mode written: global
+Block: 16 x 16
+Logical output tile: 32 x 8
+Warmup: 1, repeat: 1
+H2D grayscale: 0.6035 ms
+Global kernel: 0.0267 ms
+Shared kernel: 0.0516 ms
+Shared optimized kernel: 0.0478 ms
+D2H selected output: 0.4249 ms
+PNG reading, grayscale conversion and PNG writing are excluded.
+Shared memory per block (shared): 340 bytes
+Shared memory per block (shared_opt): 1360 bytes
+Global/shared comparison: mismatched pixels=0, max error=0
+Global/shared_opt comparison: mismatched pixels=0, max error=0
+Validation: OK

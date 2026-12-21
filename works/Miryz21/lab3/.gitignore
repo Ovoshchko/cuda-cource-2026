@@ -1,0 +1,5 @@
+build/
+.venv/
+results/
+data/photo_*.png
+data/synth_*.png

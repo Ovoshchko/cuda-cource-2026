@@ -1,0 +1,3 @@
+# Столбцы: batch_size epochs block_size warmups repeats
+16 300 64 1 5
+32 300 64 1 5

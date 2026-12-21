@@ -10,7 +10,7 @@
 - [`memcheck`](sanitizer/memcheck/README.md) — неверный размер выделения памяти.
 - [`racecheck`](sanitizer/racecheck/README.md) — обмен между warp через shared memory.
 - [`initcheck`](sanitizer/initcheck/README.md) — чтение неинициализированной ячейки.
-- [`synccheck`](sanitizer/synccheck/README.md) — расходящееся участие в барьере.
+- [`synccheck`](sanitizer/synccheck/README.md) — неверная маска участников `__syncwarp()`.
 
 ### Nsight Systems
 
@@ -120,10 +120,6 @@ FP32-режиме. Его `--profile` проверяет только четыр
 Время под профилировщиком не смешивай с обычным замером. Доступность метрик
 проверь через `ncu --query-metrics`; при необходимости задай `NCU` как путь к
 исполняемому файлу из полной установки Nsight Compute.
-
-Сохранённые числа в README Compute помечены как **исторические измерения на
-RTX 2080 SUPER** (`sm_75`, NVCC 12.4, Nsight Compute 2025.4). Это не новые результаты
-на RTX 6000 и не пороги для других GPU или версий компилятора.
 
 Локальные `src/`, `include/`, бинарники, кэши и сырые отчёты инструментов остаются
 вне индекса. Общий заголовок Compute — [`compute/bench.cuh`](compute/bench.cuh).

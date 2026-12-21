@@ -18,13 +18,13 @@ void CheckCuda(cudaError_t error, const char* call, int line) {
 
 __global__ void Transform(const int* input, int* output, bool broken) {
     const int t = threadIdx.x;
-    // BROKEN: К ПЕРВОМУ БАРЬЕРУ ПРИХОДЯТ ТОЛЬКО ЧЁТНЫЕ ПОТОКИ.
-    if (!broken || (t % 2 == 0)) {
-        __syncthreads();
+    if (t < 4) {
+        // BROKEN: ПОТОК 3 ВЫЗЫВАЕТ __syncwarp, НО ЕГО БИТ В МАСКЕ СБРОШЕН.
+        const unsigned mask = broken ? 0b0111u : 0b1111u;
+        __syncwarp(mask);
     }
+
     output[t] = 2 * input[t] + 1;
-    // Все потоки продолжают работу: пропустившие первый барьер не выходят.
-    __syncthreads();
 }
 }  // namespace
 

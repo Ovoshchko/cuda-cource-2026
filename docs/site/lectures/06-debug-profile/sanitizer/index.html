@@ -416,18 +416,18 @@ CPU: проверено 256 элементов, несовпадений 1 — F
 CPU: проверено 256 элементов, несовпадений 0 — PASS
 ========= ERROR SUMMARY: 0 errors</code></pre>
 <p>После полной копии совпадают все результаты и нет незаданных чтений. memcheck отвечал на вопрос об адресе, initcheck — о записи перед чтением.</p>
-<p><a href="#synccheck">Дальше: все данные заданы, но все ли потоки встретились у барьера? →</a></p>
+<p><a href="#synccheck">Дальше: все ли участники барьера указаны в маске? →</a></p>
 </section></section>
-<section class="case" id="synccheck" aria-labelledby="synccheck-title"><header class="case-heading"><p>Проверим, участвуют ли все потоки блока в одном и том же барьере.</p>
-<h2 id="synccheck-title">synccheck · нарушение участия в барьере</h2><p>synccheck укажет несогласованную синхронизацию. Один блок из 64 потоков считает <code>y[i] = 2 × x[i] + 1</code>; сравним путь чётных и нечётных потоков к двум барьерам.</p>
+<section class="case" id="synccheck" aria-labelledby="synccheck-title"><header class="case-heading"><p>Проверим, правильно ли мы указали участников барьера внутри одного warp.</p>
+<h2 id="synccheck-title">synccheck · какого потока нет в маске?</h2><p>Все 64 потока блока считают <code>y[i] = 2 × x[i] + 1</code>. Первые четыре ещё и вызывают <code>__syncwarp(mask)</code>. Маска задаёт, какие потоки ждут друг друга. С помощью synccheck проверим, совпадает ли она с тем, кто действительно дошёл до вызова.</p>
 </header>
 <section class="listing" aria-labelledby="listing-synccheck">
 <header class="listing-header"><h3 id="listing-synccheck">Код: example.cu</h3><div class="actions"><a href="../downloads/synccheck.zip" download>Скачать пример (.zip)</a><button type="button" data-copy="code-synccheck" data-copy-fallback="Не получилось скопировать. Скачаем ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
 <div class="listing-grid"><aside class="reading" aria-labelledby="guide-synccheck">
 <h4 id="guide-synccheck">На что смотрим в коде</h4>
-<p><a href="#synccheck-line-22">Строка 22</a>: Сравним условие для чётных и нечётных потоков.</p>
-<p><a href="#synccheck-line-23">Строка 23</a>: Найдём первый, условный барьер.</p>
-<p><a href="#synccheck-line-27">Строка 27</a>: Найдём второй барьер на общем пути.</p>
+<p><a href="#synccheck-line-21">Строка 21</a>: какие потоки попадают внутрь <code>if</code>?</p>
+<p><a href="#synccheck-line-23">Строка 23</a>: сравним две маски справа налево, начиная с потока 0.</p>
+<p><a href="#synccheck-line-24">Строка 24</a>: здесь каждый участник вызывает барьер с одной и той же маской.</p>
 <p><a class="back" href="#synccheck-run">К запуску и диагнозу ↓</a></p></aside>
 <figure class="code-frame" id="code-synccheck" data-source="examples/sanitizer/synccheck/example.cu"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить внутри кода.</span><span class="hint-how" hidden>Подсказка открывается по нажатию на номер строки или при наведении курсора. ↑/↓ — перейти к соседней подсказке, Esc — закрыть.</span></figcaption>
 <pre><code><span class="source-line key" id="synccheck-line-1" data-what="Подключаем CUDA Runtime." data-how="Отсюда берём cudaMalloc, cudaMemcpy и статусы CUDA." data-why="В примере видны все операции с памятью и проверки ошибок."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &lt;cuda_runtime.h&gt;</span></span>
@@ -448,16 +448,16 @@ CPU: проверено 256 элементов, несовпадений 0 — P
 <span class="source-line key" id="synccheck-line-16" data-what="Закрываем функцию CheckCuda." data-how="После успешного статуса функция возвращает управление вызывающему коду." data-why="Следующий CUDA_CHECK сможет проверить следующий вызов независимо."><span class="line-no" aria-hidden="true">16</span><span class="src">}</span></span>
 <span class="source-line key" id="synccheck-line-17" data-what="Оборачиваем вызов CUDA проверкой." data-how="Вычисляем call и передаём его текст и номер исходной строки в CheckCuda." data-why="Та же проверка работает и при обычном запуске, и под инструментом."><span class="line-no" aria-hidden="true">17</span><span class="src">#define CUDA_CHECK(call) CheckCuda((call), #call, __LINE__)</span></span>
 <span class="source-line" id="synccheck-line-18"><span class="line-no" aria-hidden="true">18</span><span class="src"></span></span>
-<span class="source-line key" id="synccheck-line-19" data-what="Объявляем ядро с двумя барьерами." data-how="Вход и выход целочисленные; broken меняет участие в первом барьере." data-why="Изолируем ошибку синхронизации от обмена данными и float-арифметики."><span class="line-no" aria-hidden="true">19</span><span class="src">__global__ void Transform(const int* input, int* output, bool broken) {</span></span>
-<span class="source-line key" id="synccheck-line-20" data-what="Берём номер потока в блоке." data-how="t принимает значения 0…63." data-why="Чётность t определяет ошибочный путь к первому барьеру."><span class="line-no" aria-hidden="true">20</span><span class="src">    const int t = threadIdx.x;</span></span>
-<span class="source-line key" id="synccheck-line-21" data-what="Здесь намеренно нарушено участие в барьере." data-how="В --broken условие пропускает нечётные потоки мимо первого барьера." data-why="__syncthreads() требует согласованного участия всего блока."><span class="line-no" aria-hidden="true">21</span><span class="src">    // BROKEN: К ПЕРВОМУ БАРЬЕРУ ПРИХОДЯТ ТОЛЬКО ЧЁТНЫЕ ПОТОКИ.</span></span>
-<span class="source-line key" id="synccheck-line-22" data-what="Выбираем участников первого барьера." data-how="Без --broken условие истинно у всех; с ним — только у чётных t." data-why="В каждом из двух warp соседние lane принимают разные решения."><span class="line-no" aria-hidden="true">22</span><span class="src">    if (!broken || (t % 2 == 0)) {</span></span>
-<span class="source-line key" id="synccheck-line-23" data-what="Выполняем первый барьер блока." data-how="В --broken сюда входят только чётные потоки, а нечётные продолжают работу ниже." data-why="Условное участие продолжающих потоков — причина ошибки, хотя отчёт укажет другую строку."><span class="line-no" aria-hidden="true">23</span><span class="src">        __syncthreads();</span></span>
-<span class="source-line key" id="synccheck-line-24" data-what="Закрываем условие участия в первом барьере." data-how="В --broken нечётные потоки обходят барьер и идут к записи результата." data-why="У чётных путь включает ожидание: одинаковое участие всего блока уже нарушено."><span class="line-no" aria-hidden="true">24</span><span class="src">    }</span></span>
-<span class="source-line key" id="synccheck-line-25" data-what="Записываем собственный результат." data-how="Каждый поток пишет 2 × input[t] + 1 в свою ячейку output." data-why="Арифметике не нужен обмен между потоками; барьеры добавлены для отдельного опыта."><span class="line-no" aria-hidden="true">25</span><span class="src">    output[t] = 2 * input[t] + 1;</span></span>
-<span class="source-line key" id="synccheck-line-26" data-what="Поясняем, что раннего выхода нет." data-how="Нечётные потоки не заканчивают ядро, пропустив первый барьер." data-why="Они продолжают путь к следующему __syncthreads."><span class="line-no" aria-hidden="true">26</span><span class="src">    // Все потоки продолжают работу: пропустившие первый барьер не выходят.</span></span>
-<span class="source-line key" id="synccheck-line-27" data-what="Выполняем второй, безусловный барьер." data-how="Он расположен после записи результата на общем пути." data-why="В отчёте этого запуска именно здесь обнаружены Divergent thread(s) in warp."><span class="line-no" aria-hidden="true">27</span><span class="src">    __syncthreads();</span></span>
-<span class="source-line key" id="synccheck-line-28" data-what="Закрываем ядро Transform." data-how="В исходнике после второго барьера больше нет действий ядра." data-why="Эта скобка не гарантирует завершения: неправильное участие в барьере может остановить потоки."><span class="line-no" aria-hidden="true">28</span><span class="src">}</span></span>
+<span class="source-line key" id="synccheck-line-19" data-what="Объявляем ядро с барьером внутри warp." data-how="Флаг broken меняет маску, но не входы и не формулу." data-why="Отдельно проверим синхронизацию и значения в массиве."><span class="line-no" aria-hidden="true">19</span><span class="src">__global__ void Transform(const int* input, int* output, bool broken) {</span></span>
+<span class="source-line key" id="synccheck-line-20" data-what="Берём номер потока в блоке." data-how="В блоке 64 потока с номерами от 0 до 63." data-why="Для первых четырёх потоков t совпадает с номером позиции в первом warp."><span class="line-no" aria-hidden="true">20</span><span class="src">    const int t = threadIdx.x;</span></span>
+<span class="source-line key" id="synccheck-line-21" data-what="Выбираем четыре потока первого warp." data-how="В обоих режимах условие t &lt; 4 истинно для потоков 0, 1, 2 и 3." data-why="Сравним именно эти номера с единичными битами маски."><span class="line-no" aria-hidden="true">21</span><span class="src">    if (t &lt; 4) {</span></span>
+<span class="source-line key" id="synccheck-line-22" data-what="Отмечаем намеренную ошибку в маске." data-how="Поток 3 участвует в вызове, хотя его бит равен нулю." data-why="У каждого вызывающего потока в маске должен стоять собственный бит."><span class="line-no" aria-hidden="true">22</span><span class="src">        // BROKEN: ПОТОК 3 ВЫЗЫВАЕТ __syncwarp, НО ЕГО БИТ В МАСКЕ СБРОШЕН.</span></span>
+<span class="source-line key" id="synccheck-line-23" data-what="Задаём маску участников." data-how="0b означает двоичную запись, u — беззнаковое число. Младший бит справа отвечает за поток 0." data-why="В 0111 стоят биты 0, 1 и 2. Чтобы включить и поток 3, нужна маска 1111."><span class="line-no" aria-hidden="true">23</span><span class="src">        const unsigned mask = broken ? 0b0111u : 0b1111u;</span></span>
+<span class="source-line key" id="synccheck-line-24" data-what="Синхронизируем выбранные потоки внутри warp." data-how="Все четыре потока вызывают __syncwarp с маской со строки 23." data-why="С --broken инструмент обнаруживает неверный аргумент именно этого вызова."><span class="line-no" aria-hidden="true">24</span><span class="src">        __syncwarp(mask);</span></span>
+<span class="source-line key" id="synccheck-line-25" data-what="Здесь заканчивается условие t &lt; 4." data-how="Остальные 60 потоков обходят вызов, и маска их не требует." data-why="В отличие от __syncthreads, этот барьер не собирает весь блок."><span class="line-no" aria-hidden="true">25</span><span class="src">    }</span></span>
+<span class="source-line" id="synccheck-line-26"><span class="line-no" aria-hidden="true">26</span><span class="src"></span></span>
+<span class="source-line key" id="synccheck-line-27" data-what="Вычисляем результат для своего элемента." data-how="Каждый поток читает input[t] и пишет только в output[t]." data-why="Арифметике не нужен обмен данными. Даже правильный ответ не доказывает, что маска верна."><span class="line-no" aria-hidden="true">27</span><span class="src">    output[t] = 2 * input[t] + 1;</span></span>
+<span class="source-line key" id="synccheck-line-28" data-what="Завершаем ядро Transform." data-how="В отчёте на эту строку ссылается внутренняя функция синхронизации." data-why="Чтобы найти сам вызов, посмотрим строку Device Frame с именем Transform."><span class="line-no" aria-hidden="true">28</span><span class="src">}</span></span>
 <span class="source-line key" id="synccheck-line-29" data-what="Закрываем внутреннюю область имён." data-how="main ниже остаётся обычной точкой входа программы." data-why="Константы и ядро выше принадлежат только этому файлу."><span class="line-no" aria-hidden="true">29</span><span class="src">}  // namespace</span></span>
 <span class="source-line" id="synccheck-line-30"><span class="line-no" aria-hidden="true">30</span><span class="src"></span></span>
 <span class="source-line key" id="synccheck-line-31" data-what="Входим в CPU-часть программы." data-how="main принимает аргументы, готовит данные и запускает ядро." data-why="Здесь задаётся режим проверки и выделяются буферы GPU."><span class="line-no" aria-hidden="true">31</span><span class="src">int main(int argc, char** argv) {</span></span>
@@ -472,7 +472,7 @@ CPU: проверено 256 элементов, несовпадений 0 — P
 <span class="source-line key" id="synccheck-line-40" data-what="Обходим весь массив от нуля до kCount − 1." data-how="Счётчик i увеличивается на единицу без пропусков." data-why="И подготовка входа, и позднейшая сверка должны покрыть все элементы."><span class="line-no" aria-hidden="true">40</span><span class="src">    for (int i = 0; i &lt; kCount; ++i) {</span></span>
 <span class="source-line key" id="synccheck-line-41" data-what="Задаём целочисленный вход от −32 до 31." data-how="Каждый input[i] получает i − 32." data-why="Эталон прост и полностью определён на CPU."><span class="line-no" aria-hidden="true">41</span><span class="src">        input[i] = i - 32;</span></span>
 <span class="source-line key" id="synccheck-line-42" data-what="Закрываем цикл по всем kCount элементам." data-how="Все элементы input на CPU заполнены; дальше готовится запуск GPU." data-why="Ни одна входная ячейка CPU не остаётся незаданной перед копированием на GPU."><span class="line-no" aria-hidden="true">42</span><span class="src">    }</span></span>
-<span class="source-line key" id="synccheck-line-43" data-what="Печатаем размер единственного блока." data-how="Строка называет режим и 64 потока." data-why="Число потоков не надо путать с 32 ошибками в конкретном отчёте."><span class="line-no" aria-hidden="true">43</span><span class="src">    std::printf(&quot;synccheck: %s, один блок, %d потоков\n&quot;,</span></span>
+<span class="source-line key" id="synccheck-line-43" data-what="Сообщаем размер блока." data-how="Программа печатает режим и число запущенных потоков." data-why="Из 64 потоков блока только четыре вызывают __syncwarp."><span class="line-no" aria-hidden="true">43</span><span class="src">    std::printf(&quot;synccheck: %s, один блок, %d потоков\n&quot;,</span></span>
 <span class="source-line key" id="synccheck-line-44" data-what="Подставляем режим и число потоков." data-how="broken выбирает подпись, kCount задаёт геометрию." data-why="Перед разбором диагностики проверяем вариант программы."><span class="line-no" aria-hidden="true">44</span><span class="src">                broken ? &quot;--broken&quot; : &quot;исправлен&quot;, kCount);</span></span>
 <span class="source-line" id="synccheck-line-45"><span class="line-no" aria-hidden="true">45</span><span class="src"></span></span>
 <span class="source-line key" id="synccheck-line-46" data-what="Объявляем целочисленный вход GPU." data-how="Указатель получит адрес от cudaMalloc." data-why="Тип int определяет размер элемента при копировании и обращении."><span class="line-no" aria-hidden="true">46</span><span class="src">    int* device_input = nullptr;</span></span>
@@ -485,7 +485,7 @@ CPU: проверено 256 элементов, несовпадений 0 — P
 <span class="source-line key" id="synccheck-line-53" data-what="Копируем весь вход с CPU на GPU." data-how="Источник input, получатель device_input, размер sizeof(input) байт." data-why="До запуска ядра все читаемые входные ячейки получают значения."><span class="line-no" aria-hidden="true">53</span><span class="src">        device_input, input, sizeof(input),</span></span>
 <span class="source-line key" id="synccheck-line-54" data-what="Копируем весь вход с CPU на GPU." data-how="Источник input, получатель device_input, размер sizeof(input) байт." data-why="До запуска ядра все читаемые входные ячейки получают значения."><span class="line-no" aria-hidden="true">54</span><span class="src">        cudaMemcpyHostToDevice));</span></span>
 <span class="source-line" id="synccheck-line-55"><span class="line-no" aria-hidden="true">55</span><span class="src"></span></span>
-<span class="source-line key" id="synccheck-line-56" data-what="Запускаем один блок из 64 потоков." data-how="Передаём флаг broken одинаковым всем потокам." data-why="Расхождение возникает из-за t % 2 внутри ядра, а не из-за разных аргументов."><span class="line-no" aria-hidden="true">56</span><span class="src">    Transform&lt;&lt;&lt;1, kCount&gt;&gt;&gt;(device_input, device_output, broken);</span></span>
+<span class="source-line key" id="synccheck-line-56" data-what="Запускаем один блок из 64 потоков." data-how="Все получают одинаковое значение broken." data-why="Меняется только маска. Условие t &lt; 4 в обоих режимах выбирает одни и те же потоки."><span class="line-no" aria-hidden="true">56</span><span class="src">    Transform&lt;&lt;&lt;1, kCount&gt;&gt;&gt;(device_input, device_output, broken);</span></span>
 <span class="source-line key" id="synccheck-line-57" data-what="Проверяем статус запуска ядра." data-how="cudaGetLastError вызывается сразу после тройных угловых скобок." data-why="Проверка конфигурации запуска ещё не означает, что ядро закончило работу."><span class="line-no" aria-hidden="true">57</span><span class="src">    CUDA_CHECK(cudaGetLastError());</span></span>
 <span class="source-line key" id="synccheck-line-58" data-what="Ждём окончания работы GPU и проверяем статус." data-how="cudaDeviceSynchronize возвращается после завершения запущенного ядра." data-why="Ошибку исполнения проверяем до копирования и CPU-сверки."><span class="line-no" aria-hidden="true">58</span><span class="src">    CUDA_CHECK(cudaDeviceSynchronize());</span></span>
 <span class="source-line key" id="synccheck-line-59" data-what="Возвращаем полный результат на CPU." data-how="Копируем sizeof(result) байт из device_output в result." data-why="Дальше CPU может проверить каждую ячейку."><span class="line-no" aria-hidden="true">59</span><span class="src">    CUDA_CHECK(cudaMemcpy(</span></span>
@@ -497,7 +497,7 @@ CPU: проверено 256 элементов, несовпадений 0 — P
 <span class="source-line" id="synccheck-line-65"><span class="line-no" aria-hidden="true">65</span><span class="src"></span></span>
 <span class="source-line key" id="synccheck-line-66" data-what="Начинаем счётчик несовпадений с нуля." data-how="CPU увеличит его для каждого неверного результата." data-why="Полная сверка не ограничивается первой ошибкой."><span class="line-no" aria-hidden="true">66</span><span class="src">    int mismatches = 0;</span></span>
 <span class="source-line key" id="synccheck-line-67" data-what="Обходим весь массив от нуля до kCount − 1." data-how="Счётчик i увеличивается на единицу без пропусков." data-why="И подготовка входа, и позднейшая сверка должны покрыть все элементы."><span class="line-no" aria-hidden="true">67</span><span class="src">    for (int i = 0; i &lt; kCount; ++i) {</span></span>
-<span class="source-line key" id="synccheck-line-68" data-what="Вычисляем целочисленный CPU-эталон." data-how="Складываем input[i] с собой и прибавляем 1." data-why="Численная сверка не проверяет правильность участия в барьерах."><span class="line-no" aria-hidden="true">68</span><span class="src">        const int expected = input[i] + input[i] + 1;</span></span>
+<span class="source-line key" id="synccheck-line-68" data-what="Вычисляем целочисленный эталон на CPU." data-how="Складываем input[i] с собой и прибавляем 1." data-why="Эта сверка проверяет арифметику, а не маску барьера."><span class="line-no" aria-hidden="true">68</span><span class="src">        const int expected = input[i] + input[i] + 1;</span></span>
 <span class="source-line key" id="synccheck-line-69" data-what="Сравниваем текущую ячейку с CPU-эталоном." data-how="result[i] приходит с GPU, expected посчитан из полного входа CPU." data-why="Проверяем значения, а не только успешность вызовов CUDA."><span class="line-no" aria-hidden="true">69</span><span class="src">        if (result[i] != expected) {</span></span>
 <span class="source-line key" id="synccheck-line-70" data-what="Подробно печатаем только первое несовпадение." data-how="Условие срабатывает до увеличения счётчика ошибок." data-why="Одной координаты достаточно для первого перехода обратно к коду."><span class="line-no" aria-hidden="true">70</span><span class="src">            if (mismatches == 0) {</span></span>
 <span class="source-line key" id="synccheck-line-71" data-what="Показываем первый неверный целочисленный результат." data-how="В stderr выводим индекс, значение GPU и эталон CPU." data-why="Сверка значений остаётся отдельной от проверки участия в барьере."><span class="line-no" aria-hidden="true">71</span><span class="src">                std::fprintf(stderr, &quot;i=%d: получено %d, ожидалось %d\n&quot;,</span></span>
@@ -511,54 +511,35 @@ CPU: проверено 256 элементов, несовпадений 0 — P
 <span class="source-line key" id="synccheck-line-79" data-what="Возвращаем код приложения по результату сверки." data-how="Ноль означает совпадение всех значений; единица — хотя бы одно несовпадение." data-why="Этот код сообщает итог сверки с CPU. Находки Sanitizer читаем в сводке инструмента."><span class="line-no" aria-hidden="true">79</span><span class="src">    return mismatches == 0 ? 0 : 1;</span></span>
 <span class="source-line key" id="synccheck-line-80" data-what="Закрываем функцию main." data-how="Возвращаемый перед этой скобкой статус завершает CPU-часть программы." data-why="Итог сверки уже напечатан; статус процесса надо читать отдельно от отчёта инструмента."><span class="line-no" aria-hidden="true">80</span><span class="src">}</span></span></code></pre></figure></div></section>
 <section class="run" id="synccheck-run">
-<p>Сначала проверим все 64 результата, когда оба барьера общие для блока.</p>
+<p>Сначала запустим программу без флага. В маске <code>0b1111</code> указаны все четыре участника.</p>
 <pre class="l04-command"><code>./synccheck</code></pre>
 <pre class="l04-stdout"><code>synccheck: исправлен, один блок, 64 потоков
 CPU: проверено 64 элементов, несовпадений 0 — PASS</code></pre>
-<p>Неверный барьер может привести к зависанию. Дефектный вариант запускаем только на свободном GPU, под synccheck и с <code>timeout</code>. Если команда прервётся по времени, это не диагноз: перед новым запуском проверим состояние GPU.</p>
-<p>Теперь добавим флаг <code>--broken</code> и проверим участие потоков в барьере.</p>
+<p>Теперь добавим <code>--broken</code>. Вызовут барьер те же четыре потока, но в маске останутся три единицы. Проверим этот вариант под synccheck на свободном GPU. Ограничим время запуска: если сработает <code>timeout</code>, это не диагноз.</p>
 <pre class="l04-command"><code>timeout --signal=TERM --kill-after=5s 20s \
   compute-sanitizer --tool synccheck --error-exitcode 99 \
   ./synccheck --broken</code></pre>
-<pre class="l04-stdout"><code>========= Barrier error detected. Divergent thread(s) in warp.
-=========     at &lt;unnamed&gt;::Transform(const int *, int *, bool)+0xe0 in example.cu:27
-=========     by thread (1,0,0) in block (0,0,0)</code></pre>
-<p><code>Barrier error detected. Divergent thread(s) in warp.</code> — потоки одного warp по-разному участвуют в барьере. В нашем коде часть из них пропускает первый <code>__syncthreads()</code>, хотя дальше все продолжают работу. Отчёт указывает <a href="#synccheck-line-27">второй барьер, строку 27</a>, и нечётный поток 1. Посмотрим выше: <a href="#synccheck-line-22">условие</a> при <code>--broken</code> различается внутри каждого warp. Схема отделяет место нарушения от места обнаружения.</p>
-<figure class="sanitizer-scheme" id="synccheck-paths">
-<h4>Потоки одного блока расходятся у первого барьера</h4>
-<p class="scheme-scroll-note">На узком экране схему можно прокрутить вправо: нечётные потоки показаны рядом с чётными.</p>
-<div class="scheme-scroll" tabindex="0" role="region" aria-label="Пути чётных и нечётных потоков; можно прокрутить по горизонтали">
-<svg id="synccheck-branches" class="scheme-wide" viewBox="0 0 660 490" role="img" aria-labelledby="synccheck-svg-title synccheck-svg-desc" xmlns="http://www.w3.org/2000/svg">
-<title id="synccheck-svg-title">Нарушение на строке 23, обнаружение в отчёте на строке 27</title>
-<desc id="synccheck-svg-desc">Схема путей исходника в --broken. Слева чётные потоки входят в первый __syncthreads на строке 23, справа нечётные его пропускают. Далее в исходнике идут запись на строке 25 и общий барьер на строке 27. Продолжение чётной ветки показано пунктиром: прохождение неверного барьера не гарантируется. Отчёт указывает строку 27 и нечётный поток 1.</desc>
-<text x="170" y="34" text-anchor="middle">Чётные: 0, 2, …, 62</text><text x="490" y="34" text-anchor="middle">Нечётные: 1, 3, …, 63</text>
-<text x="330" y="69" text-anchor="middle">22: !broken || (t % 2 == 0)</text>
-<path class="scheme-lane" d="M330 82 H170 V121 m-6 -9 l6 9 6 -9 M330 82 H490 V121 m-6 -9 l6 9 6 -9"/>
-<text x="170" y="109" text-anchor="middle">истина</text><text x="490" y="109" text-anchor="middle">ложь</text>
-<rect class="scheme-barrier" x="38" y="125" width="264" height="64" rx="4"/>
-<text x="170" y="151" text-anchor="middle"><tspan x="170">23: __syncthreads()</tspan><tspan x="170" dy="25">входят в барьер</tspan></text>
-<rect class="scheme-node scheme-optional" x="358" y="125" width="264" height="64" rx="4"/>
-<text x="490" y="151" text-anchor="middle"><tspan x="490">23: пропускают</tspan><tspan x="490" dy="25">барьер</tspan></text>
-<text x="330" y="219" text-anchor="middle">Нарушение: участвует не весь блок</text>
-<path class="scheme-optional" d="M170 228 V265 m-6 -9 l6 9 6 -9"/>
-<path class="scheme-lane" d="M490 228 V265 m-6 -9 l6 9 6 -9"/>
-<rect class="scheme-node" x="38" y="270" width="264" height="52" rx="4"/><rect class="scheme-node" x="358" y="270" width="264" height="52" rx="4"/>
-<text x="170" y="302" text-anchor="middle">25: запись output[t]</text><text x="490" y="302" text-anchor="middle">25: запись output[t]</text>
-<path class="scheme-optional" d="M170 322 V364 m-6 -9 l6 9 6 -9"/>
-<path class="scheme-lane" d="M490 322 V364 m-6 -9 l6 9 6 -9"/>
-<rect class="scheme-barrier" x="38" y="370" width="584" height="54" rx="4"/>
-<text x="330" y="404" text-anchor="middle">27: __syncthreads() на общем пути</text>
-<text x="330" y="456" text-anchor="middle">Обнаружение в отчёте: строка 27, поток 1</text>
-<text x="330" y="483" text-anchor="middle">Поздний барьер не исправляет пропущенный</text>
-</svg></div>
-<figcaption>Это пути в исходнике, не расписание GPU: пунктир не обещает прохождения неверного барьера.</figcaption>
-</figure>
-<p>Убираем <code>--broken</code>: условие станет истинным для всех 64 потоков, и оба барьера снова будут общими. Проверим это инструментом, а не только числовым PASS.</p>
+<pre class="l04-stdout"><code>========= Barrier error detected. Invalid arguments.
+=========     at $__internal_0_$__cuda_sm70_warpsync+0x170 in example.cu:28
+=========     by thread (3,0,0) in block (0,0,0)
+=========         Device Frame: __syncwarp(unsigned int)+0xc0 in sm_30_intrinsics.hpp:110
+=========         Device Frame: &lt;unnamed&gt;::Transform(const int *, int *, bool)+0xa0 in example.cu:24</code></pre>
+<p><code>Invalid arguments</code> — барьеру передали неверный аргумент. В строке <code>at</code> видим внутреннюю функцию и номер 28. Ниже, в <code>Device Frame</code> (цепочке вызовов на GPU), найдём своё ядро <code>Transform</code>. Оно вызывает <a href="#synccheck-line-24"><code>__syncwarp(mask)</code> на строке 24</a>. Откуда взялась маска?</p>
+<figure class="index-scheme" id="synccheck-paths">
+<figcaption>Четыре потока вызывают барьер. Биты маски <code>0b0111</code> читаем справа налево, с нулевого.</figcaption>
+<div class="index-cells" id="synccheck-branches" role="group" aria-label="Вызов с --broken: для потока 3 бит сброшен, для потоков 2, 1 и 0 установлен">
+<div class="index-hole"><strong>Поток 3</strong><span>Бит = 0</span></div>
+<div><strong>Поток 2</strong><span>Бит = 1</span></div>
+<div><strong>Поток 1</strong><span>Бит = 1</span></div>
+<div><strong>Поток 0</strong><span>Бит = 1</span></div>
+</div></figure>
+<p>На <a href="#synccheck-line-21">строке 21</a> поток 3 проходит проверку <code>t &lt; 4</code>, а на <a href="#synccheck-line-23">строке 23</a> его бит в маске равен нулю. Каждый поток, который вызывает <code>__syncwarp</code>, должен указать и себя. В этом запуске synccheck выдал по сообщению для потоков 0–3 (<code>ERROR SUMMARY: 4 errors</code>), хотя неверен всего один бит.</p>
+<p>Убираем <code>--broken</code>: маска снова равна <code>0b1111</code>. Проверим тот же вызов с исправленной маской.</p>
 <pre class="l04-command"><code>compute-sanitizer --tool synccheck --error-exitcode 99 ./synccheck</code></pre>
 <pre class="l04-stdout"><code>synccheck: исправлен, один блок, 64 потоков
 CPU: проверено 64 элементов, несовпадений 0 — PASS
 ========= ERROR SUMMARY: 0 errors</code></pre>
-<p><code>ERROR SUMMARY: 0 errors</code> — synccheck не нашёл ошибок барьера. <code>PASS</code> — все 64 результата совпали с CPU. Это две разные проверки: арифметика здесь не требует обмена между потоками.</p>
+<p><code>ERROR SUMMARY: 0 errors</code> — synccheck не нашёл ошибок синхронизации. <code>PASS</code> — все 64 результата совпали с CPU. Эти проверки отвечают на разные вопросы: арифметика здесь не требует обмена между потоками.</p>
 </section></section>
 </article>
 <footer><nav class="lesson-nav" aria-label="Навигация лекции"><a href="../index.html">← Оптимизация и отладка CUDA-программ</a><a href="#memcheck">К началу четырёх проверок ↑</a><a href="../system/">Дальше: где программа тратит время? Nsight Systems →</a></nav></footer>

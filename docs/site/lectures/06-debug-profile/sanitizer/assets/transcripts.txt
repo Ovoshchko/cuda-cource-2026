@@ -80,9 +80,12 @@ EXIT: 0
 
 === synccheck-broken ===
 timeout --signal=TERM --kill-after=5s 20s compute-sanitizer --tool synccheck --error-exitcode 99 ./synccheck --broken
-========= Barrier error detected. Divergent thread(s) in warp.
-=========     at <unnamed>::Transform(const int *, int *, bool)+0xe0 in example.cu:27
-=========     by thread (1,0,0) in block (0,0,0)
+========= Barrier error detected. Invalid arguments.
+=========     at $__internal_0_$__cuda_sm70_warpsync+0x170 in example.cu:28
+=========     by thread (3,0,0) in block (0,0,0)
+=========         Device Frame: __syncwarp(unsigned int)+0xc0 in sm_30_intrinsics.hpp:110
+=========         Device Frame: <unnamed>::Transform(const int *, int *, bool)+0xa0 in example.cu:24
+========= ERROR SUMMARY: 4 errors
 EXIT: 99
 
 === memcheck-initcheck-broken ===

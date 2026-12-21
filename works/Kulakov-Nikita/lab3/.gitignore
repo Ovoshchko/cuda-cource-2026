@@ -1,0 +1,7 @@
+# Local build and test artifacts
+/build/
+/build-*/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+/results/*.png
